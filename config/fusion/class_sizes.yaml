@@ -1,0 +1,55 @@
+# Class sizes for the fusion front-face correction (fusion-class-sizes-v1).
+#
+# size: [L, W, H] in metres. L is along the object's own forward (yaw) axis,
+#       W across it, H vertical. Same convention as the dataset GT boxes.
+# source: catalog = TA asset catalog (L x W x H, transcribed from a photo),
+#         GT      = the dataset's gt.json box_corners_world (not in the catalog).
+# gt_size: size measured from gt.json box_corners_world along the yaw axis,
+#          for cross-checking the catalog (all 35 bags, the size is fixed per
+#          asset). Checked 2026-11-08: every catalog value equals the GT
+#          value to 0.01 m, except telehandler (see below).
+#
+# Keys are the YOLO class names (= GT object_class). static_prop exists only
+# in the GT (S1b, super_label "ignore"); it has no YOLO class and needs no size.
+# Assets in the catalog that are not in the data (forklift_electric, sedans,
+# vans, scooter, extra trucks, cargo_pile_2/3) are not listed: the model has
+# no class for them.
+
+schema: fusion-class-sizes-v1
+
+classes:
+  person:                {size: [0.40, 0.54, 1.80], source: GT}
+  car:                   {size: [4.00, 2.53, 1.73], source: catalog, gt_size: [4.00, 2.53, 1.73],
+                          note: "catalog 'car (모닝 경차)'; GT label is only 'car', size matches exactly"}
+  truck_empty:           {size: [4.90, 2.45, 2.33], source: catalog, gt_size: [4.90, 2.45, 2.33]}
+  truck_loaded:          {size: [5.01, 2.45, 2.33], source: catalog, gt_size: [5.01, 2.45, 2.33]}
+  forklift:              {size: [3.73, 1.36, 2.17], source: catalog, gt_size: [3.73, 1.36, 2.17]}
+  excavator:             {size: [10.00, 3.29, 5.70], source: GT}
+  telehandler:
+    size: [11.00, 6.83, 9.19]
+    source: GT
+    gt_size: [11.00, 6.83, 9.19]
+    reference_catalog: [12.83, 10.75, 9.19]
+    note: >-
+      Includes the boom (outer envelope). The GT box is an 11.00 x 6.83
+      rectangle rotated about 24 deg from the asset yaw; the catalog value
+      12.83 x 10.75 is that box's world AABB at yaw 0/180, kept for
+      reference only. Report the correction both ways: (a) this size with
+      the PCA heading, (b) the catalog AABB.
+  scissor_lift:          {size: [4.14, 1.17, 8.09], source: catalog, gt_size: [4.14, 1.17, 8.09],
+                          note: "includes the platform; check for over-correction"}
+  bicycle:               {size: [3.00, 1.03, 2.77], source: catalog, gt_size: [3.00, 1.03, 2.77],
+                          note: "includes the rider; check for over-correction"}
+  air_compressor:        {size: [0.65, 0.67, 1.30], source: catalog, gt_size: [0.65, 0.67, 1.30]}
+  gas_cylinder_cart:     {size: [0.50, 0.44, 1.21], source: catalog, gt_size: [0.50, 0.44, 1.21]}
+  drum_hand_truck:       {size: [0.52, 0.42, 1.17], source: catalog, gt_size: [0.52, 0.42, 1.17]}
+  ibc_tank:              {size: [1.05, 1.26, 1.41], source: catalog, gt_size: [1.05, 1.26, 1.41]}
+  industrial_drum:       {size: [0.62, 0.63, 1.11], source: catalog, gt_size: [0.62, 0.63, 1.11]}
+  pallet:                {size: [1.22, 1.02, 0.13], source: catalog, gt_size: [1.22, 1.02, 0.13]}
+  traffic_cone:          {size: [0.39, 0.39, 0.71], source: catalog, gt_size: [0.39, 0.39, 0.71]}
+  hand_cart:             {size: [1.38, 0.90, 1.56], source: catalog, gt_size: [1.38, 0.90, 1.56]}
+  storage_rack:          {size: [3.28, 0.57, 2.00], source: catalog, gt_size: [3.28, 0.57, 2.00]}
+  keel_block:            {size: [1.40, 1.00, 1.20], source: catalog, gt_size: [1.40, 1.00, 1.20]}
+  cargo_pile:            {size: [3.52, 3.09, 2.03], source: catalog, gt_size: [3.52, 3.09, 2.03]}
+  palletized_wood_crate: {size: [1.21, 1.21, 1.20], source: catalog, gt_size: [1.21, 1.21, 1.20]}
+  wood_crate:            {size: [2.41, 1.21, 1.10], source: catalog, gt_size: [2.41, 1.21, 1.10]}
