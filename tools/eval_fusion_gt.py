@@ -34,9 +34,21 @@ Scoring (GT used only here)
 Splits (instruction list; split file from the YOLO team not yet received ->
 "분할 파일 미확인"): holdout, validation, S7 (partly trained), train.
 
+Tuning (config/fusion/tuning.yaml, off unless --tuning is given or one of
+the --max-shift-* / --edge-* / --min-points-small options is set; without
+them the result equals v2).
+
+Calibration error test (--calib-*): the fusion uses a perturbed camera_A
+(rotation about the camera_A axes, world translation, fx/fy scale); the GT
+status and 2D boxes keep the true camera.
+
+Extra metrics: fusion_rate = GT matched by a fused object / GT;
+wrong_fusion = fused objects matched to a GT of another class + unmatched
+fused objects in the zone that are false_positive_candidate.
+
 Usage:
     python3 tools/eval_fusion_gt.py [--split validation] [--conf 0.25]
-        [--min-r-obj 0.5] [--out DIR] [--tag NAME]
+        [--min-r-obj 0.5] [--tuning FILE] [--out DIR] [--tag NAME]
 """
 
 import argparse
@@ -49,6 +61,7 @@ from pathlib import Path
 
 import numpy as np
 from scipy.optimize import linear_sum_assignment
+from scipy.spatial.transform import Rotation
 
 ROOT = Path(__file__).resolve().parents[1]
 for sub in ("lidar", "fusion", "tools"):
@@ -60,7 +73,8 @@ from cluster_extractor import EuclideanClusterExtractor  # noqa: E402
 from correction import CorrectionParams, load_class_sizes  # noqa: E402
 from detections import load_cache  # noqa: E402
 from eval_objects_gt import gt_boxes, inside_box  # noqa: E402
-from fusion_core import FusionConfig, fuse_frame  # noqa: E402
+from fusion_core import (  # noqa: E402
+    FusionConfig, apply_tuning, fuse_frame, load_tuning)
 from object_estimator import ReferencePose, estimate_objects  # noqa: E402
 from projection import Camera  # noqa: E402
 from roi_filter import DEFAULT_ROI  # noqa: E402
@@ -210,6 +224,32 @@ def match_frame(preds, gts, gate_extra):
     return pairs
 
 
+def perturbed_camera(camera, args, bag):
+    """Camera with the --calib-* errors applied (same camera when none)."""
+    rot = np.array(args.calib_rot_deg or (0.0, 0.0, 0.0), float)
+    trans = np.array(args.calib_trans_m or (0.0, 0.0, 0.0), float)
+    if args.calib_random_rot_deg or args.calib_random_trans_m:
+        rng = np.random.default_rng(args.calib_seed)
+        if args.calib_random_rot_deg:
+            axis = rng.normal(size=3)
+            rot = rot + np.degrees(Rotation.from_rotvec(
+                np.radians(args.calib_random_rot_deg) * axis
+                / np.linalg.norm(axis)).as_euler("xyz"))
+        if args.calib_random_trans_m:
+            d = rng.normal(size=3)
+            trans = trans + args.calib_random_trans_m * d / np.linalg.norm(d)
+    if not rot.any() and not trans.any() and args.calib_f_scale == 1.0:
+        return camera
+    pose = camera.pose
+    q = (Rotation.from_quat(pose.rotation_xyzw)
+         * Rotation.from_euler("xyz", rot, degrees=True)).as_quat()
+    K = camera.K.copy()
+    K[0, 0] *= args.calib_f_scale
+    K[1, 1] *= args.calib_f_scale
+    return Camera(K, camera.w, camera.h, ReferencePose(
+        tuple(q), tuple(np.asarray(pose.translation, float) + trans)))
+
+
 def evaluate_bag(npz_path, det_path, config, args):
     data = np.load(npz_path)
     calib = json.loads(str(data["calib_json"]))
@@ -218,6 +258,7 @@ def evaluate_bag(npz_path, det_path, config, args):
     camera = Camera.from_tf(calib["K"], calib["width"], calib["height"],
                             calib["camera_A"]["rotation_xyzw"],
                             calib["camera_A"]["translation"])
+    fuse_camera = perturbed_camera(camera, args, Path(npz_path).stem)
     lidar_pose = ReferencePose(calib["OS1_A"]["rotation_xyzw"],
                                calib["OS1_A"]["translation"])
     sensor = np.array(calib["OS1_A"]["translation"])
@@ -236,7 +277,7 @@ def evaluate_bag(npz_path, det_path, config, args):
         t0 = time.perf_counter()
         objects, _ = estimate_objects(pts, extractor.extract(pts), lidar_pose)
         result = fuse_frame([pts[o.point_indices] for o in objects],
-                            [o.id for o in objects], dets, camera,
+                            [o.id for o in objects], dets, fuse_camera,
                             lidar_pose, config, keep_points=True)
         times.append((time.perf_counter() - t0) * 1e3)
 
@@ -269,7 +310,9 @@ def evaluate_bag(npz_path, det_path, config, args):
                 obj = preds[i]["obj"]
                 rec.update({"source": obj.source, "pred_class": obj.cls,
                             "score": obj.score,
-                            "class_ok": obj.cls == g["class"]})
+                            "class_ok": obj.cls == g["class"],
+                            "box_edge": "box_edge" in obj.flags,
+                            "capped": "correction_capped" in obj.flags})
                 if obj.center_corrected is not None:
                     raw = to_eval(obj.center_raw[:2], ev)
                     cor = to_eval(obj.center_corrected[:2], ev)
@@ -282,6 +325,8 @@ def evaluate_bag(npz_path, det_path, config, args):
                         "shift_m": obj.correction["shift_m"],
                         "correction_method": obj.correction["method"],
                         "fragments": "fragment_merged" in obj.flags,
+                        "obs_diag": float(np.hypot(*np.ptp(
+                            obj.points_world[:, :2], axis=0))),
                         "err_front_x": float(to_eval(
                             obj.points_world[:, :2], ev)[:, 0].min()
                             - g["front_x"]),
@@ -467,6 +512,12 @@ def summarize(records, unmatched, base, frames):
                 pct([abs(r["err_front_x"]) for r in fused], 90)],
             "front_x_bias_mean": round(float(np.mean(
                 [r["err_front_x"] for r in fused])), 3) if fused else None,
+            "fusion_rate": round(sum(r.get("source") == "fused"
+                                     for r in matched) / n, 4) if n else None,
+            "fused_wrong_class": sum(r.get("source") == "fused"
+                                     and not r["class_ok"]
+                                     and r["class"] not in IGNORE_CLASS
+                                     for r in matched),
         }
 
     def base_stats(rows):
@@ -512,6 +563,9 @@ def summarize(records, unmatched, base, frames):
             cats[f"{src}/{zone}/{cat}"] = round(len(v) / nframes, 3)
         summary["unmatched_by_split"][split] = {
             "frames": nframes,
+            "fused_false_positive_in_zone": sum(
+                r["source"] == "fused" and r["in_zone"]
+                and r["category"] == "false_positive_candidate" for r in rows),
             "per_frame": dict(sorted(cats.items())),
             "baseline_unmatched_in_zone_per_frame": round(float(np.mean(
                 [f["baseline_unmatched_in_zone"] for f in frames
@@ -544,6 +598,26 @@ def main():
     ap.add_argument("--no-correct-class", action="append", default=[],
                     help="class whose front-face correction is off "
                          "(repeatable)")
+    ap.add_argument("--tuning", help="tuning.yaml to apply (default: none = v2)")
+    ap.add_argument("--max-shift-m", type=float)
+    ap.add_argument("--max-shift-ratio", type=float)
+    ap.add_argument("--edge-margin-px", type=float)
+    ap.add_argument("--edge-scale", type=float)
+    ap.add_argument("--min-points-small", type=int)
+    ap.add_argument("--small-footprint", type=float)
+    ap.add_argument("--calib-rot-deg", type=float, nargs=3,
+                    metavar=("RX", "RY", "RZ"),
+                    help="camera_A rotation error about its x (right = "
+                         "pitch), y (up = yaw), z (back = roll) axes")
+    ap.add_argument("--calib-trans-m", type=float, nargs=3,
+                    metavar=("DX", "DY", "DZ"), help="world translation error")
+    ap.add_argument("--calib-random-rot-deg", type=float, default=0.0,
+                    help="rotation error of this size about a random axis")
+    ap.add_argument("--calib-random-trans-m", type=float, default=0.0,
+                    help="translation error of this size, random direction")
+    ap.add_argument("--calib-seed", type=int, default=0)
+    ap.add_argument("--calib-f-scale", type=float, default=1.0,
+                    help="fx and fy scale (1.01 = +1 %%)")
     ap.add_argument("--det-cache", default=str(DET_CACHE))
     ap.add_argument("--lidar-cache", default=str(LIDAR_CACHE))
     ap.add_argument("--out", default=str(HOME / "results" / "eval"))
@@ -563,6 +637,17 @@ def main():
                          for c, e in entries.items()
                          if "reference_catalog" in e},
     )
+    tuning = load_tuning(args.tuning) if args.tuning else {}
+    for key, group, field in (
+            ("max_shift_m", "correction", "max_shift_m"),
+            ("max_shift_ratio", "correction", "max_shift_ratio"),
+            ("min_points_small", "association", "min_points_small"),
+            ("small_footprint", "association", "small_max_footprint"),
+            ("edge_margin_px", "config", "edge_margin_px"),
+            ("edge_scale", "config", "edge_correction_scale")):
+        if getattr(args, key) is not None:
+            tuning.setdefault(group, {})[field] = getattr(args, key)
+    config = apply_tuning(config, tuning)
 
     records, unmatched, base, frames, times = [], [], [], [], []
     for npz in sorted(Path(args.lidar_cache).glob("*/*.npz")):
