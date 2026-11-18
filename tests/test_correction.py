@@ -153,6 +153,45 @@ class CorrectCenterTest(unittest.TestCase):
                                places=1)
 
 
+class ShiftCapTest(unittest.TestCase):
+
+    def test_absolute_cap_limits_shift(self):
+        # Uncapped the 4 m face moves back 1.0 m; a 0.4 m cap keeps 0.4 m
+        # along the same direction.
+        pts = front_face(10.0, 4.0)
+        free = correct_center(pts, SENSOR, (4.0, 2.0, 1.5))
+        capped = correct_center(pts, SENSOR, (4.0, 2.0, 1.5),
+                                CorrectionParams(max_shift_m=0.4))
+        self.assertFalse(free.capped)
+        self.assertTrue(capped.capped)
+        self.assertAlmostEqual(capped.shift_m, 0.4, places=6)
+        move = capped.center_corrected[:2] - capped.center_raw[:2]
+        free_move = free.center_corrected[:2] - free.center_raw[:2]
+        np.testing.assert_allclose(move / 0.4,
+                                   free_move / np.linalg.norm(free_move))
+
+    def test_ratio_cap_uses_observed_footprint(self):
+        # Observed footprint diagonal of the face = 4 m -> 0.1 * 4 = 0.4 m.
+        pts = front_face(10.0, 4.0)
+        corr = correct_center(pts, SENSOR, (4.0, 2.0, 1.5),
+                              CorrectionParams(max_shift_ratio=0.1))
+        self.assertTrue(corr.capped)
+        self.assertAlmostEqual(corr.shift_m, 0.4, places=2)
+
+    def test_cap_off_by_default_and_not_binding(self):
+        pts = front_face(10.0, 4.0)
+        base = correct_center(pts, SENSOR, (4.0, 2.0, 1.5))
+        loose = correct_center(pts, SENSOR, (4.0, 2.0, 1.5),
+                               CorrectionParams(max_shift_m=5.0))
+        self.assertFalse(loose.capped)
+        np.testing.assert_allclose(loose.center_corrected,
+                                   base.center_corrected)
+
+    def test_negative_cap_rejected(self):
+        with self.assertRaises(ValueError):
+            CorrectionParams(max_shift_m=-1.0)
+
+
 class NearestTest(unittest.TestCase):
 
     def test_nearest_horizontal(self):

@@ -2,6 +2,7 @@
 
 import sys
 import unittest
+from dataclasses import replace
 from pathlib import Path
 
 import numpy as np
@@ -13,6 +14,7 @@ from association import (  # noqa: E402
     associate,
     count_in_boxes,
     enlarged_boxes,
+    min_points_per_box,
     ratios,
 )
 
@@ -33,6 +35,34 @@ def scene(*blobs):
 
 def xy(*centers):
     return [np.array([[cx - 0.2, cy], [cx + 0.2, cy]]) for cx, cy in centers]
+
+
+class SmallClassMinPointsTest(unittest.TestCase):
+
+    SIZES = {"traffic_cone": (0.39, 0.39, 0.7), "car": (4.0, 2.53, 1.73)}
+
+    def run_one(self, cls, params):
+        uv, in_image, labels = scene(blob(50, 50, n=2, spread=1.0))
+        return associate(uv, in_image, labels, 1,
+                         np.array([[40.0, 40.0, 60.0, 60.0]]), [cls],
+                         xy((10.0, 0.0)), self.SIZES, params)
+
+    def test_two_points_need_small_class_minimum(self):
+        # 2 points < min_points 3: no match unless the class is small and
+        # min_points_small is on.
+        off = replace(NO_MARGIN)
+        on = replace(NO_MARGIN, min_points_small=1)
+        self.assertEqual(self.run_one("traffic_cone", off).matches, [])
+        self.assertEqual(len(self.run_one("traffic_cone", on).matches), 1)
+        self.assertEqual(self.run_one("car", on).matches, [])
+
+    def test_min_points_per_box(self):
+        params = AssociationParams(min_points_small=1, small_max_footprint=1.0)
+        out = min_points_per_box(["traffic_cone", "car", "unlisted"],
+                                 self.SIZES, params)
+        self.assertEqual(out.tolist(), [1, 3, 3])
+        self.assertEqual(min_points_per_box(["traffic_cone"], self.SIZES,
+                                            AssociationParams()).tolist(), [3])
 
 
 class CountTest(unittest.TestCase):

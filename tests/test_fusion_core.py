@@ -12,7 +12,9 @@ sys.path.insert(0, str(ROOT / "lidar"))
 
 from background import CraneMask, Zone  # noqa: E402
 from detections import Detection  # noqa: E402
-from fusion_core import FusionConfig, fuse_frame, object_to_dict  # noqa: E402
+from fusion_core import (  # noqa: E402
+    FusionConfig, apply_tuning, edge_sides, fuse_frame, load_tuning,
+    object_to_dict)
 from object_estimator import ReferencePose  # noqa: E402
 from projection import Camera  # noqa: E402
 
@@ -91,6 +93,57 @@ class FuseFrameTest(unittest.TestCase):
                             CAMERA, IDENTITY, config())
         text = json.dumps(object_to_dict(result.objects[0]))
         self.assertIn('"source": "fused"', text)
+
+    def test_edge_box_flags_and_scale(self):
+        # A car-sized front face whose box touches the left border: flagged,
+        # and with edge_correction_scale 0 the correction is dropped.
+        sizes = {"car": (4.0, 2.53, 1.73)}
+        face = np.column_stack([np.full(60, 10.0), np.linspace(-2, 2, 60),
+                                np.tile([-1.0, 0.0, 0.5], 20)])
+        u0, v0, u1, v1 = box_of(face)
+        det = [Detection(0, "car", 0.9, (2.0, v0, u1, v1))]
+        cfg = config()
+        cfg.class_sizes = sizes
+        plain = fuse_frame([face], [1], det, CAMERA, IDENTITY, cfg).objects[0]
+        self.assertNotIn("box_edge", plain.flags)
+        cfg.edge_margin_px = 4.0
+        flagged = fuse_frame([face], [1], det, CAMERA, IDENTITY, cfg).objects[0]
+        self.assertIn("box_edge", flagged.flags)
+        self.assertIn("box_edge_left", flagged.flags)
+        np.testing.assert_allclose(flagged.center_corrected,
+                                   plain.center_corrected)
+        cfg.edge_correction_scale = 0.0
+        off = fuse_frame([face], [1], det, CAMERA, IDENTITY, cfg).objects[0]
+        np.testing.assert_allclose(off.center_corrected[:2],
+                                   off.center_raw[:2])
+        self.assertEqual(off.correction["shift_m"], 0.0)
+
+    def test_edge_sides(self):
+        self.assertEqual(edge_sides((2, 500, 900, 1078), 1920, 1080, 4),
+                         ["left", "bottom"])
+        self.assertEqual(edge_sides((2, 500, 900, 1078), 1920, 1080, 0), [])
+
+    def test_tuning_file_off_and_on(self):
+        import tempfile
+        text = ("schema: fusion-tuning-v1\nenabled: {}\n"
+                "shift_cap: {{max_m: 2.0}}\nedge_box: {{margin_px: 4}}\n"
+                "small_objects: {{min_points: 1}}\n")
+        with tempfile.TemporaryDirectory() as d:
+            off, on = Path(d) / "off.yaml", Path(d) / "on.yaml"
+            off.write_text(text.format("false"))
+            on.write_text(text.format("true"))
+            self.assertEqual(load_tuning(off), {})
+            base = config()
+            self.assertIs(apply_tuning(base, load_tuning(off)), base)
+            tuned = apply_tuning(base, load_tuning(on))
+        self.assertEqual(tuned.correction.max_shift_m, 2.0)
+        self.assertEqual(tuned.association.min_points_small, 1)
+        self.assertEqual(tuned.edge_margin_px, 4.0)
+        self.assertEqual(base.correction.max_shift_m, 0.0)
+
+    def test_repo_tuning_file_loads(self):
+        tuned = apply_tuning(config(), load_tuning())
+        self.assertIsInstance(tuned, FusionConfig)
 
     def test_empty_frame(self):
         result = fuse_frame([], [], [], CAMERA, IDENTITY, config())
