@@ -16,9 +16,17 @@ Output per object (source):
                 (phase 1; ground back-projection is phase 2)
     lidar_only  LiDAR object without detection, not crane, centre inside
                 the zone: class "unknown"
+
+Edge boxes (off by default, FusionConfig.edge_margin_px): a detection box
+within edge_margin_px of an image border is flagged "box_edge" plus
+"box_edge_<side>". If it touches the left or right border the object may be
+cut, so the class is less certain and the class-size correction is scaled
+by edge_correction_scale (0 = off, 1 = unchanged). Top/bottom contact only
+flags: tall objects leave the image at the top while their footprint is seen.
 """
 
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
+from pathlib import Path
 from typing import Dict, List, Optional
 
 import numpy as np
@@ -33,6 +41,8 @@ from correction import (
 from detections import Detection
 
 SCHEMA = "fusion-objects-v1"
+TUNING = Path(__file__).resolve().parents[1] / "config" / "fusion" \
+    / "tuning.yaml"
 UNKNOWN = "unknown"
 
 
@@ -50,6 +60,49 @@ class FusionConfig:
     # Classes whose front-face correction is off (outer size includes a boom
     # or arm, so a body-based correction does not apply).
     no_correction: frozenset = frozenset()
+    edge_margin_px: float = 0.0          # 0 = off (no flags, no change)
+    edge_correction_scale: float = 1.0   # correction share kept for boxes
+                                         # cut at the left/right border
+
+
+def load_tuning(path=TUNING):
+    """Override dict from tuning.yaml ({} when the file says enabled: false).
+
+    Keys: correction (CorrectionParams fields), association
+    (AssociationParams fields), config (FusionConfig fields).
+    """
+    import yaml
+    with open(path, encoding="utf8") as handle:
+        data = yaml.safe_load(handle)
+    if data.get("schema") != "fusion-tuning-v1":
+        raise ValueError(f"Unexpected schema in {path}")
+    if not data.get("enabled", False):
+        return {}
+    cap = data.get("shift_cap") or {}
+    edge = data.get("edge_box") or {}
+    small = data.get("small_objects") or {}
+    return {
+        "correction": {"max_shift_m": float(cap.get("max_m", 0.0)),
+                       "max_shift_ratio": float(cap.get("max_ratio", 0.0))},
+        "association": {
+            "min_points_small": int(small.get("min_points", 0)),
+            "small_max_footprint": float(small.get("max_footprint_m", 1.0))},
+        "config": {
+            "edge_margin_px": float(edge.get("margin_px", 0.0)),
+            "edge_correction_scale": float(edge.get("correction_scale", 1.0))},
+    }
+
+
+def apply_tuning(config, tuning):
+    """FusionConfig with the load_tuning overrides applied."""
+    if not tuning:
+        return config
+    return replace(
+        config,
+        correction=replace(config.correction, **tuning.get("correction", {})),
+        association=replace(config.association,
+                            **tuning.get("association", {})),
+        **tuning.get("config", {}))
 
 
 @dataclass
@@ -111,6 +164,26 @@ def object_to_dict(obj):
     }
 
 
+def edge_sides(box_xyxy, width, height, margin):
+    """Image borders the box lies within `margin` px of (left/right/top/
+    bottom); empty when margin <= 0."""
+    if margin <= 0 or box_xyxy is None:
+        return []
+    u0, v0, u1, v1 = box_xyxy
+    sides = [("left", u0 <= margin), ("right", u1 >= width - 1 - margin),
+             ("top", v0 <= margin), ("bottom", v1 >= height - 1 - margin)]
+    return [name for name, hit in sides if hit]
+
+
+def _scale_correction(obj, scale):
+    """Keep `scale` of the horizontal raw -> corrected move."""
+    move = obj.center_corrected[:2] - obj.center_raw[:2]
+    obj.center_corrected = obj.center_corrected.copy()
+    obj.center_corrected[:2] = obj.center_raw[:2] + scale * move
+    obj.correction["shift_m"] = round(float(np.linalg.norm(scale * move)), 3)
+    obj.correction["edge_scale"] = scale
+
+
 def _positions(obj, pts_world, sensor_world, size, config, cls):
     lo, hi = pts_world.min(axis=0), pts_world.max(axis=0)
     obj.size_observed = hi - lo
@@ -136,6 +209,9 @@ def _positions(obj, pts_world, sensor_world, size, config, cls):
         "heading_deg": None if corr.heading_deg is None
         else round(corr.heading_deg, 1),
     }
+    if corr.capped:
+        obj.correction["capped"] = True
+        obj.flags.append("correction_capped")
     if corr.alternatives:
         obj.correction["alternatives"] = {
             name: {"center_corrected_world": _round(alt["center_corrected"]),
@@ -196,17 +272,29 @@ def fuse_frame(object_points, lidar_ids, detections: List[Detection], camera,
         )
         if m.fragments_merged:
             obj.flags.append("fragment_merged")
+        sides = edge_sides(det.box_xyxy, camera.w, camera.h,
+                           config.edge_margin_px)
+        if sides:
+            obj.flags += ["box_edge"] + [f"box_edge_{x}" for x in sides]
         _positions(obj, pts, sensor_world, size, config, det.class_name)
+        if ({"left", "right"} & set(sides)
+                and config.edge_correction_scale != 1.0):
+            _scale_correction(obj, config.edge_correction_scale)
         if keep_points:
             obj.points_world = pts
         objects.append(obj)
 
     for b in assoc.unmatched_dets:
         det = dets[b]
-        objects.append(FusedObject(
+        obj = FusedObject(
             source="camera_only", cls=det.class_name, score=det.score,
             det_index=det_index[b], box_xyxy=det.box_xyxy, lidar_ids=[],
-            size_class=config.class_sizes.get(det.class_name)))
+            size_class=config.class_sizes.get(det.class_name))
+        sides = edge_sides(det.box_xyxy, camera.w, camera.h,
+                           config.edge_margin_px)
+        if sides:
+            obj.flags += ["box_edge"] + [f"box_edge_{x}" for x in sides]
+        objects.append(obj)
 
     counts = {"lidar_objects": n_objects, "detections": len(dets),
               "fused": len(assoc.matches),

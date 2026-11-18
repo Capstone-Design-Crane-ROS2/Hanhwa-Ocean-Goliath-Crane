@@ -47,7 +47,8 @@ from background import load_crane_front, load_crane_mask, load_zone  # noqa: E40
 from correction import load_class_sizes  # noqa: E402
 from detections import decode_frame  # noqa: E402
 from frame_sync import FrameAssembler  # noqa: E402
-from fusion_core import FusionConfig, fuse_frame, object_to_dict  # noqa: E402
+from fusion_core import (  # noqa: E402
+    FusionConfig, apply_tuning, fuse_frame, load_tuning, object_to_dict)
 from fusion_messages import frame_to_json, frame_to_markers  # noqa: E402
 from object_estimator import ReferencePose  # noqa: E402
 from projection import Camera  # noqa: E402
@@ -105,6 +106,10 @@ class FusionNode(Node):
             aabb_references={c: tuple(e["reference_catalog"][:2])
                              for c, e in entries.items()
                              if "reference_catalog" in e})
+        tuning_file = p("tuning_file", "").value
+        self.config = apply_tuning(
+            self.config, load_tuning(tuning_file) if tuning_file
+            else load_tuning())
         self.front_x, self.outward = load_crane_front()
         self.assembler = FrameAssembler(max_wait, max_frames)
 
