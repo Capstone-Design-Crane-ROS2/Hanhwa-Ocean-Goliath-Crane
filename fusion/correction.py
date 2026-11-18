@@ -25,6 +25,12 @@ people the LiDAR points lie inside the GT box rather than on its faces, and
 the raw centre was already within 0.04 m (validation); moving it by half the
 box depth made it worse.
 
+Shift cap (off by default, CorrectionParams.max_shift_m / max_shift_ratio):
+the horizontal move raw -> corrected is limited to the smaller of an absolute
+limit and a share of the observed footprint diagonal. A class size much
+larger than what is seen (telehandler L = 11 m incl. its boom) otherwise
+pushes the centre several metres away from the sensor.
+
 All coordinates are world (z up, ground at z = 0).
 """
 
@@ -63,6 +69,13 @@ class CorrectionParams:
     max_extent_excess: float = 0.15     # visible extent may exceed the class
                                         # dimension by this share
     closeness_d0: float = 0.01          # [m] distance floor of the score
+    max_shift_m: float = 0.0            # [m] cap on shift_m; 0 = off
+    max_shift_ratio: float = 0.0        # cap as a share of the observed
+                                        # footprint diagonal; 0 = off
+
+    def __post_init__(self):
+        if self.max_shift_m < 0 or self.max_shift_ratio < 0:
+            raise ValueError("shift caps must be >= 0 (0 = off)")
 
 
 @dataclass
@@ -75,6 +88,7 @@ class Correction:
     observed_depth: float
     heading_deg: Optional[float]      # direction of the class L axis
     alternatives: Dict[str, dict] = field(default_factory=dict)
+    capped: bool = False              # shift limited by the shift cap
 
 
 def _unit(v):
@@ -151,6 +165,28 @@ def fit_rectangle_center(xy, sensor_xy, long_axis, size, full_ratio):
     return center
 
 
+def shift_limit(xy, params):
+    """Largest allowed horizontal shift [m] for these points, or None."""
+    limits = []
+    if params.max_shift_m > 0:
+        limits.append(params.max_shift_m)
+    if params.max_shift_ratio > 0:
+        extent = xy.max(axis=0) - xy.min(axis=0)
+        limits.append(params.max_shift_ratio * float(np.hypot(*extent)))
+    return min(limits) if limits else None
+
+
+def cap_shift(center_raw, corrected, limit):
+    """(corrected, capped): horizontal move scaled down to `limit`."""
+    move = corrected[:2] - center_raw[:2]
+    norm = float(np.linalg.norm(move))
+    if limit is None or norm <= limit:
+        return corrected, False
+    out = corrected.copy()
+    out[:2] = center_raw[:2] + move * (limit / norm)
+    return out, True
+
+
 def aabb_depth(size_xy, ray):
     """Depth of a world axis-aligned rectangle (x, y extents) along the ray."""
     return size_xy[0] * abs(ray[0]) + size_xy[1] * abs(ray[1])
@@ -209,6 +245,8 @@ def correct_center(points_world, sensor_world, size, params=None,
         corrected = with_z(fit_rectangle_center(
             xy, sensor_xy, axis, size, params.full_extent_ratio))
 
+    corrected, capped = cap_shift(center_raw, corrected,
+                                  shift_limit(xy, params))
     result = Correction(
         center_raw=center_raw,
         center_corrected=corrected,
@@ -217,6 +255,7 @@ def correct_center(points_world, sensor_world, size, params=None,
         expected_depth=float(depth),
         observed_depth=observed,
         heading_deg=heading,
+        capped=capped,
     )
     if aabb_reference is not None:
         # World axis-aligned rectangle with the catalog extents.
