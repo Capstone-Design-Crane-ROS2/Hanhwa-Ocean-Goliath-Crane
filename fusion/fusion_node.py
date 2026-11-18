@@ -1,0 +1,278 @@
+#!/usr/bin/env python3
+"""ROS2 camera-LiDAR fusion node (system Python).
+
+Inputs
+    /camera/detections      String JSON camera-detections-v1 (camera node)
+    /lidar/merge_sync       String JSON {camera_stamp_ns, lidar_stamps_ns}
+    /lidar/objects          String JSON lidar-objects-v1 (team object node)
+    /lidar/objects/points   PointCloud2 x, y, z, object_id (team object node)
+    /camera_info, TF world -> camera_A and world -> OS1_A (/tf_static)
+Outputs
+    /fusion/objects         String JSON fusion-objects-v1 (fusion_messages.py)
+    /fusion/markers         MarkerArray in "world" for RViz2
+
+Frames are joined by camera stamp (frame_sync.FrameAssembler) and fused by
+fusion_core.fuse_frame. Only world, OS1_A and camera_A are used; no /eval
+topic is read. Every joined frame is published, also camera_only /
+lidar_only / timeout ones, so a consumer sees every camera stamp.
+
+Times: perf_counter for processing; wall clock (time.time_ns) for latency,
+comparable with the camera node's rx_wall_ns on the same machine.
+
+Run (system python3, ROS_DOMAIN_ID=11):
+    python3 fusion/fusion_node.py [--ros-args -p stats_file:=/path/stats.json]
+"""
+
+import json
+import sys
+import time
+from pathlib import Path
+
+import numpy as np
+import rclpy
+import tf2_ros
+from rclpy.executors import ExternalShutdownException
+from rclpy.node import Node
+from rclpy.qos import HistoryPolicy, QoSProfile, ReliabilityPolicy
+from rclpy.time import Time
+from sensor_msgs.msg import CameraInfo, PointCloud2
+from std_msgs.msg import String
+from visualization_msgs.msg import MarkerArray
+
+ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT / "fusion"))
+sys.path.insert(0, str(ROOT / "lidar"))
+
+from background import load_crane_front, load_crane_mask, load_zone  # noqa: E402
+from correction import load_class_sizes  # noqa: E402
+from detections import decode_frame  # noqa: E402
+from frame_sync import FrameAssembler  # noqa: E402
+from fusion_core import FusionConfig, fuse_frame, object_to_dict  # noqa: E402
+from fusion_messages import frame_to_json, frame_to_markers  # noqa: E402
+from object_estimator import ReferencePose  # noqa: E402
+from projection import Camera  # noqa: E402
+
+
+def stamp_ns(header):
+    return header.stamp.sec * 1_000_000_000 + header.stamp.nanosec
+
+
+def labeled_points(msg):
+    """{object_id: (n, 3) float32 OS1_A} from /lidar/objects/points."""
+    fields = {f.name: f.offset for f in msg.fields}
+    if msg.width * msg.height == 0:
+        return {}
+    dtype = np.dtype({"names": ["x", "y", "z", "object_id"],
+                      "formats": ["<f4", "<f4", "<f4", "<u4"],
+                      "offsets": [fields["x"], fields["y"], fields["z"],
+                                  fields["object_id"]],
+                      "itemsize": msg.point_step})
+    data = np.frombuffer(msg.data, dtype=dtype, count=msg.width * msg.height)
+    xyz = np.column_stack([data["x"], data["y"], data["z"]])
+    ids = data["object_id"]
+    order = np.argsort(ids, kind="stable")
+    uniq, start = np.unique(ids[order], return_index=True)
+    groups = np.split(order, start[1:])
+    return {int(u): xyz[g] for u, g in zip(uniq, groups)}
+
+
+def summary(values):
+    if not values:
+        return None
+    v = np.asarray(values, dtype=np.float64)
+    return {"n": int(v.size), "p50": round(float(np.percentile(v, 50)), 2),
+            "p95": round(float(np.percentile(v, 95)), 2),
+            "max": round(float(v.max()), 2)}
+
+
+class FusionNode(Node):
+
+    def __init__(self):
+        super().__init__("fusion_node")
+        p = self.declare_parameter
+        self.conf = float(p("conf", 0.25).value)
+        self.world_frame = p("world_frame", "world").value
+        self.camera_frame = p("camera_frame", "camera_A").value
+        self.lidar_frame = p("lidar_frame", "OS1_A").value
+        self.stats_file = p("stats_file", "").value
+        max_wait = float(p("max_wait_s", 0.5).value)
+        max_frames = int(p("max_frames", 30).value)
+
+        sizes, entries = load_class_sizes()
+        self.config = FusionConfig(
+            class_sizes=sizes, zone=load_zone(), crane_mask=load_crane_mask(),
+            conf_threshold=self.conf,
+            aabb_references={c: tuple(e["reference_catalog"][:2])
+                             for c, e in entries.items()
+                             if "reference_catalog" in e})
+        self.front_x, self.outward = load_crane_front()
+        self.assembler = FrameAssembler(max_wait, max_frames)
+
+        self.tf_buffer = tf2_ros.Buffer()
+        self.tf_listener = tf2_ros.TransformListener(self.tf_buffer, self)
+        self.K = None
+        self.image_wh = None
+        self.camera = None
+        self.lidar_pose = None
+
+        qos = QoSProfile(history=HistoryPolicy.KEEP_LAST, depth=30,
+                         reliability=ReliabilityPolicy.RELIABLE)
+        self.create_subscription(String, "/camera/detections",
+                                 self.on_detections, qos)
+        self.create_subscription(String, "/lidar/merge_sync", self.on_sync, qos)
+        self.create_subscription(String, "/lidar/objects", self.on_objects, qos)
+        self.create_subscription(PointCloud2, "/lidar/objects/points",
+                                 self.on_points, qos)
+        self.create_subscription(CameraInfo, "/camera_info", self.on_info, 5)
+        self.pub = self.create_publisher(String, "/fusion/objects", qos)
+        self.marker_pub = self.create_publisher(MarkerArray, "/fusion/markers",
+                                                qos)
+        self.create_timer(0.02, self.flush)
+
+        self.times = {"fusion_ms": [], "callback_ms": [], "latency_ms": [],
+                      "camera_path_ms": [], "lidar_path_ms": []}
+        self.published = 0
+        self.no_calibration = 0
+        self.get_logger().info(
+            f"fusion node started, conf {self.conf}, max_wait {max_wait}s")
+
+    # ---- inputs ---------------------------------------------------------------
+    def on_info(self, msg):
+        if self.K is None:
+            self.K = np.array(msg.k).reshape(3, 3)
+            self.image_wh = (msg.width, msg.height)
+
+    def on_detections(self, msg):
+        data = decode_frame(msg.data)
+        self.assembler.add_detections(data["stamp_ns"], data, time.time())
+        self.flush()
+
+    def on_sync(self, msg):
+        data = json.loads(msg.data)
+        self.assembler.add_sync(data["camera_stamp_ns"],
+                                data["lidar_stamps_ns"][-1], time.time())
+        self.flush()
+
+    def on_objects(self, msg):
+        data = json.loads(msg.data)
+        self.assembler.add_objects(data["stamp_ns"], data, time.time())
+        self.flush()
+
+    def on_points(self, msg):
+        self.assembler.add_points(stamp_ns(msg.header), labeled_points(msg),
+                                  time.time())
+        self.flush()
+
+    # ---- calibration ----------------------------------------------------------
+    def calibration(self):
+        if self.camera is not None:
+            return True
+        if self.K is None:
+            return False
+        try:
+            def lookup(child):
+                tf = self.tf_buffer.lookup_transform(
+                    self.world_frame, child, Time()).transform
+                r, t = tf.rotation, tf.translation
+                return (r.x, r.y, r.z, r.w), (t.x, t.y, t.z)
+            cam = lookup(self.camera_frame)
+            lid = lookup(self.lidar_frame)
+        except tf2_ros.TransformException:
+            return False
+        self.camera = Camera.from_tf(self.K, *self.image_wh, *cam)
+        self.lidar_pose = ReferencePose(*lid)
+        self.get_logger().info("calibration ready (camera_info + TF)")
+        return True
+
+    # ---- fusion ---------------------------------------------------------------
+    def flush(self):
+        for frame in self.assembler.poll(time.time()):
+            self.process(frame)
+
+    def process(self, frame):
+        start = time.perf_counter()
+        objects, counts = [], {}
+        if frame.status != "timeout":
+            if not self.calibration():
+                self.no_calibration += 1
+                frame.status, frame.reason = "timeout", "no calibration"
+            else:
+                dets = frame.detections["detections"] if frame.detections \
+                    else []
+                lidar = frame.objects["objects"] if frame.objects else []
+                points = frame.points or {}
+                ids = [o["id"] for o in lidar if o["id"] in points]
+                result = fuse_frame([points[i] for i in ids], ids, dets,
+                                    self.camera, self.lidar_pose, self.config)
+                objects = [object_to_dict(o) for o in result.objects]
+                counts = result.counts
+        fusion_ms = (time.perf_counter() - start) * 1e3
+
+        timing = {"fusion_ms": round(fusion_ms, 2)}
+        det_timing = (frame.detections or {}).get("timing", {})
+        if det_timing:
+            timing["camera_rx_wall_ns"] = det_timing.get("rx_wall_ns")
+            timing["det_pub_wall_ns"] = det_timing.get("pub_wall_ns")
+        if "detections" in frame.walls:
+            timing["det_rx_wall_ns"] = int(frame.walls["detections"] * 1e9)
+        lidar_walls = [frame.walls[k] for k in ("objects", "points")
+                       if k in frame.walls]
+        if lidar_walls:
+            timing["lidar_rx_wall_ns"] = int(max(lidar_walls) * 1e9)
+        pub_wall = time.time_ns()
+        timing["fusion_pub_wall_ns"] = pub_wall
+        if frame.reason:
+            timing["reason"] = frame.reason
+
+        self.pub.publish(String(data=frame_to_json(
+            frame.camera_stamp, frame.lidar_stamp, frame.status, objects,
+            counts, timing)))
+        self.marker_pub.publish(frame_to_markers(
+            frame.camera_stamp, objects, self.front_x, self.outward))
+        self.published += 1
+
+        self.times["fusion_ms"].append(fusion_ms)
+        self.times["callback_ms"].append((time.perf_counter() - start) * 1e3)
+        rx = timing.get("camera_rx_wall_ns")
+        if rx:
+            if frame.status == "full":
+                self.times["latency_ms"].append((pub_wall - rx) / 1e6)
+            if timing.get("det_pub_wall_ns"):
+                self.times["camera_path_ms"].append(
+                    (timing["det_pub_wall_ns"] - rx) / 1e6)
+            if timing.get("lidar_rx_wall_ns"):
+                self.times["lidar_path_ms"].append(
+                    (timing["lidar_rx_wall_ns"] - rx) / 1e6)
+
+    def report(self):
+        for frame in self.assembler.poll(time.time() + 1e6):  # drain
+            self.process(frame)
+        data = {"node": "fusion_node", "published": self.published,
+                "status_counts": self.assembler.counts,
+                "no_calibration": self.no_calibration,
+                "times_ms": {k: summary(v) for k, v in self.times.items()}}
+        self.get_logger().info(json.dumps(data))
+        if self.stats_file:
+            Path(self.stats_file).parent.mkdir(parents=True, exist_ok=True)
+            with open(self.stats_file, "w", encoding="utf8") as handle:
+                json.dump(data, handle, indent=1)
+
+
+def main():
+    rclpy.init()
+    node = None
+    try:
+        node = FusionNode()
+        rclpy.spin(node)
+    except (KeyboardInterrupt, ExternalShutdownException):
+        pass
+    finally:
+        if node is not None:
+            node.report()
+            node.destroy_node()
+        if rclpy.ok():
+            rclpy.shutdown()
+
+
+if __name__ == "__main__":
+    main()
