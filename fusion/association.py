@@ -10,6 +10,9 @@ not lower their ratio). For object o and (slightly enlarged) box b:
                                                   how much of b's LiDAR is o
 
 A pair is a candidate when r_obj >= min_r_obj and n_in >= min_points.
+Small classes (max(L, W) <= small_max_footprint) may use a lower point
+minimum, min_points_small (0 = off, same minimum for every class): a traffic
+cone at 18 m often has fewer than 3 points inside its box.
 Primary pairs are assigned 1:1 by the Hungarian method with cost
 1 - r_obj * r_box. Then, for each matched box, other unassigned candidates
 of that box are merged in as fragments (e.g. a truck's cab and bed) when the
@@ -33,6 +36,9 @@ class AssociationParams:
     box_margin_min_px: float = 3.0
     merge_fragments: bool = True
     max_size_ratio: float = 1.3      # merged footprint vs class footprint
+    min_points_small: int = 0        # point minimum for small classes;
+                                     # 0 = off (min_points for all)
+    small_max_footprint: float = 1.0  # [m] max(L, W) of a "small" class
 
     def __post_init__(self):
         if not 0 < self.min_r_obj <= 1:
@@ -43,6 +49,8 @@ class AssociationParams:
             raise ValueError("box margins must be >= 0")
         if self.max_size_ratio <= 0:
             raise ValueError("max_size_ratio must be > 0")
+        if self.min_points_small < 0:
+            raise ValueError("min_points_small must be >= 0 (0 = off)")
 
 
 @dataclass
@@ -130,6 +138,18 @@ def _footprint_ok(world_xy, class_size, ratio):
     return extent[0] <= length * ratio and extent[1] <= max(width, length) * ratio
 
 
+def min_points_per_box(class_names, class_sizes, params):
+    """(B,) point minimum of each box's class."""
+    out = np.full(len(class_names), params.min_points, dtype=np.int64)
+    if params.min_points_small > 0:
+        for b, name in enumerate(class_names):
+            size = class_sizes.get(name)
+            if size is not None and max(size[0], size[1]) \
+                    <= params.small_max_footprint:
+                out[b] = params.min_points_small
+    return out
+
+
 def associate(uv, in_image, labels, n_objects, boxes, class_names,
               object_world_xy, class_sizes: Dict[str, tuple], params=None):
     """Match LiDAR objects to detections.
@@ -152,7 +172,8 @@ def associate(uv, in_image, labels, n_objects, boxes, class_names,
     n_in, n_visible = count_in_boxes(
         uv, in_image, labels, n_objects, enlarged_boxes(boxes, params))
     r_obj, r_box = ratios(n_in, n_visible)
-    candidate = (r_obj >= params.min_r_obj) & (n_in >= params.min_points)
+    min_points = min_points_per_box(class_names, class_sizes, params)
+    candidate = (r_obj >= params.min_r_obj) & (n_in >= min_points[None, :])
 
     result = Association(n_in=n_in, n_visible=n_visible)
     used_objects = set()
