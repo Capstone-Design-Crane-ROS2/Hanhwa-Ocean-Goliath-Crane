@@ -1,0 +1,35 @@
+# risk_node parameters (risk/risk_node.py, risk/risk_assessor.py RiskParams).
+# DEVELOPMENT THRESHOLDS, NOT SAFETY CRITERIA. Values to be agreed with the
+# safety owner before any real use.
+#   WARNING: valid TTC <= t_warn_s, or crane_boundary.distance_m <= d_warn_m
+#   CAUTION: valid TTC <= t_caution_s, or distance <= d_caution_m, or
+#            velocity unknown and distance <= d_unknown_m
+# Floats must be written with a decimal point (ROS parameter types).
+risk_node:
+  ros__parameters:
+    input_topic: /lidar/objects
+    state_topic: /risk/state
+    level_topic: /risk/level
+    marker_topic: /risk/markers
+    publish_markers: true
+    use_fusion: true            # read /fusion/objects for class labels only
+    fusion_topic: /fusion/objects
+    fault_period_s: 0.5         # repeat period of no_input / stale_input FAULT
+    fusion:
+      cache_frames: 100
+      label_max_age_s: 2.0
+    risk:
+      t_warn_s: 3.0
+      t_caution_s: 6.0          # keep <= lidar_object_node ttc.max_ttc_s (10)
+      d_warn_m: 2.0
+      d_caution_m: 5.0
+      d_unknown_m: 8.0
+      raise_frames_warning: 1   # 1 = immediately
+      raise_frames_caution: 2   # consecutive frames
+      clear_hold_s: 2.0         # lower only after this long (sensor time)
+      clear_margin_ttc_s: 1.0
+      clear_margin_d_m: 1.0
+      max_predicted_age_s: 0.5  # predicted tracks may only hold a level
+      stale_input_s: 0.5        # wall clock
+      max_gap_s: 2.0            # larger stamp gap / backwards: reset
+      world_frame: world

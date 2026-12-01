@@ -1,0 +1,6 @@
+== ros_fault2/risk1.log
+[INFO] [1796049490.200124672] [risk_node]: Risk stats: counts={'no_input': 7, 'input': 77}, levels={'FAULT': 55, 'NORMAL': 1, 'CAUTION': 28}, resets=0, fusion_link={}, assess p50=1.26 p95=2.15 max=7.76 ms
+== ros_fault2/risk2.log
+[INFO] [1796049516.173003746] [risk_node]: Risk stats: counts={'input': 162, 'stale_input': 12}, levels={'WARNING': 12, 'FAULT': 12, 'NORMAL': 29, 'CAUTION': 121}, resets=1, fusion_link={'reset': 1}, assess p50=0.90 p95=1.36 max=7.17 ms
+== ros_fault2/risk3.log
+[risk_node] Risk stats: counts={'no_input': 4}, levels={'FAULT': 4}, resets=0, fusion_link={}, assess n/a

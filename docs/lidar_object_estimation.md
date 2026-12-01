@@ -125,7 +125,15 @@ python3 tools/eval_motion_topics.py report.json <bag 디렉터리>
 | `ttc.sigma_k` | 1.0 | 접근 판정과 TTC 범위에 쓰는 σ 배수 |
 | `crane.face_point_x`, `crane.face_point_y` | 398.884, 0.052 | 크레인 앞면 평면 위의 한 점 (world). **데이터셋 GT `eval_frame` 값**이므로 실제 크레인에 맞게 설정 |
 | `crane.face_normal_x`, `crane.face_normal_y` | 1.0, 0.0 | 앞면의 바깥(객체가 오는 쪽) 방향 |
-| `crane.velocity_x`, `crane.velocity_y` | 0.0, 0.0 | 크레인 이동 속도(확장용). 현재는 정지 가정 |
+| `crane.velocity_x`, `crane.velocity_y` | 0.0, 0.0 | 크레인 이동 속도 고정값(`motion_source: static`에서만). `tf`와 함께 쓰면 오류 |
+| `crane.motion_source` | `static` | `static`: 앞면·제외 영역을 world에 고정(기존 동작, 출력 동일). `tf`: 크레인(센서) TF로 매 스캔 이동, 크레인 속도는 TF 위치 이력으로 계산(이동 크레인, 2차 S10) |
+| `crane.reference_pose` | `[0, 0, 0]` | `tf` 모드에서 위 `face_point`·`exclusion_boxes` 값이 성립하는 크레인 프레임 위치 `[x, y, yaw_deg]`. 2차 데이터셋: `[154.0, 0.052, 180.0]`(S01–S09 `/tf_static`의 OS1_A) |
+| `crane.frame_id` | `""` | 크레인 자세로 쓸 TF 프레임. 비우면 포인트클라우드 프레임(크레인에 달린 LiDAR) |
+| `crane.velocity_window_s`, `crane.velocity_min_span_s` | 0.5, 0.05 | 크레인 속도 최소제곱 창 / 최소 시간 폭 [s]. 폭이 모자라면 크레인 속도 미확정 → `velocity_unknown` |
+| `crane.velocity_max_gap_s`, `crane.velocity_max_speed` | 1.0, 3.0 | 자세 간격이 이보다 크거나 stamp가 역행하면, 또는 이보다 빠른 자세 변화(TF 이상치)면 창을 새로 시작 |
+| `crane.velocity_still_speed` | 0.02 | 이보다 느리면 크레인 정지(속도 정확히 0)로 본다 [m/s] |
+| `tf.lookup_time` | `stamp` | world ← 클라우드 TF 조회 시각. `stamp`: 스캔 stamp(정적 TF는 항상 성공), 해당 시각 TF가 아직 없으면 `tf.max_latest_age_s`(0.1 s) 이내의 최신 TF, 그보다 오래되면 TF 없음(`not_world_frame`, FAULT). `latest`: 이전 동작 |
+| `motion.validity_preset` | `v0` | `v0`: 현재 속도 유효성 규칙. `v4`: 선택 후보(박스 변화 추세 판정 + 0.4 s · 0.3 m/s 과도 판정 + `size_jump_min_m` 0.8). 개별 값 `motion.shape_change_trend`, `motion.transient_window_s`(0 = 끔), `motion.transient_mismatch`, `motion.transient_min_samples`. `docs/report_step10_risk_dynamic_crane.md` |
 | `crane.exclusion_enabled`, `crane.exclusion_boxes` | true, `[388.884, -35, 4.5, 398.884, 35, 12]` | 중심이 들어 있으면 `excluded`인 world 박스 목록(6개 값씩). 기본값은 데이터셋의 크레인 자체 구조물 위치 |
 | `marker.show_motion` | true | 이동 객체의 속도 화살표·문구 표시 |
 | `marker.velocity_arrow_s` | 1.0 | 화살표 길이 = 속도 × 이 시간 [s] |
@@ -187,7 +195,7 @@ python3 tools/eval_motion_topics.py report.json <bag 디렉터리>
 
 ### 속도와 TTC (`motion`, `crane_boundary`)
 
-> **TTC는 평면 경계 기반 1차 접근 위험 지표다.** 크레인 앞면을 폭 제한 없는 수직 평면으로, 크레인을 정지로 가정하고, 현재 속도가 유지된다고 보고 계산한 예측값이다. 크레인의 실제 외곽·높이·이동은 반영되지 않으므로 충돌 예측이 아니다.
+> **TTC는 평면 경계 기반 1차 접근 위험 지표다.** 크레인 앞면을 폭 제한 없는 수직 평면으로 보고, 현재 속도가 유지된다고 보고 계산한 예측값이다. `crane.motion_source: static`(기본)은 크레인 정지 가정, `tf`는 앞면을 크레인 TF와 함께 옮기고 상대속도를 쓴다. 크레인의 실제 외곽·높이는 반영되지 않으므로 충돌 예측이 아니다.
 
 추적이 켜져 있으면 각 객체에 다음 필드가 추가된다(기존 필드는 변경 없음, `schema`도 그대로).
 
@@ -207,7 +215,7 @@ python3 tools/eval_motion_topics.py report.json <bag 디렉터리>
 | 필드 | 의미 |
 |---|---|
 | `motion.state` | `moving` / `stationary` / `unknown`. `unknown`이면 속도를 쓰지 않는다 |
-| `motion.reason` | `unknown`인 이유: `unconfirmed_track`, `not_world_frame`, `initializing`, `shape_jump`, `shape_changing`, `high_uncertainty`, `implausible_speed`, `inconsistent` |
+| `motion.reason` | `unknown`인 이유: `unconfirmed_track`, `not_world_frame`, `initializing`, `shape_jump`, `shape_changing`, `high_uncertainty`, `implausible_speed`, `inconsistent`, (`v4`에서만) `transient` |
 | `motion.velocity_mps`, `speed_mps` | world 수평 속도 `[vx, vy]`와 속력. `unknown`이면 null |
 | `motion.speed_std_mps` | 칼만 속도 1σ(최대 축). 칼만 공분산 기반이며 실제 오차보다 큼(S7: σ p50 0.43, 실제 오차 p50 0.05 m/s) |
 | `motion.raw_velocity_mps` | 판정 전 칼만 속도(진단용). 확정 전 트랙은 null |
@@ -221,10 +229,10 @@ python3 tools/eval_motion_topics.py report.json <bag 디렉터리>
 
 | `ttc_status` | 뜻 |
 |---|---|
-| `valid` | 이동 중, 접근 속도 > `min_closing_speed` 이고 `closing - kσ > 0`, TTC ≤ `max_ttc_s` |
+| `valid` | 이동 중, 접근 속도 > `min_closing_speed` 이고 `closing - kσ > 0`, TTC ≤ `max_ttc_s`. 이동 크레인: `stationary` 객체도 지면 속도 0으로 보고 크레인 접근 속도로 판정(σ 검사 없음) |
 | `beyond_range` | 접근 중이지만 TTC > `max_ttc_s` |
 | `not_approaching` | 정지, 이탈, 평행 이동 또는 접근 속도가 작음 |
-| `velocity_unknown` | 속도가 `unknown`이라 보류 |
+| `velocity_unknown` | 속도가 `unknown`이라 보류. 이동 크레인에서 크레인 속도가 미확정일 때도(첫 스캔, TF 공백) |
 | `inside_boundary` | 박스가 경계에 닿았거나 넘어섬 (경고와 별개의 상태) |
 | `within_margin` | 경계 밖이지만 안전 여유 안 |
 | `excluded` | 제외 영역(크레인 자체 구조물) 안 |
@@ -232,7 +240,7 @@ python3 tools/eval_motion_topics.py report.json <bag 디렉터리>
 
 최상위에 추가되는 필드:
 - `motion_model`: 속도 계산 방식, 기준 좌표계, 정지 기준
-- `crane_boundary_model`: 경계 모델(`type: plane`, 점, 법선, 폭 무제한), 크레인 이동 가정(`static_assumed`), 거리 정의, 안전 여유, TTC 상한, 제외 영역, TTC 정의, 1차 지표라는 주의 문구
+- `crane_boundary_model`: 경계 모델(`type: plane`, 점, 법선, 폭 무제한; `tf` 모드는 이번 스캔 위치), 크레인 이동(`static_assumed`, 또는 `tf` 모드에서 `{"source": "tf", "frame_id", "reference_pose", "pose_xy_yaw", "known", "velocity_xy", "speed_mps"}`), 거리 정의, 안전 여유, TTC 상한, 제외 영역, TTC 정의, 1차 지표라는 주의 문구
 - `predicted_tracks`: 이번 프레임에 검출되지 않고 예측만 된(coasting) 확정 트랙. `track_id`, 예측 `center_reference`, `since_update_s`, `motion`(`measured: false`), `crane_boundary`. 박스는 마지막 측정 크기로 가정한다
 
 마커: 이동(`moving`) 객체에만 속도 화살표(`object_velocity`, 객체 중심에서 `속도 × velocity_arrow_s`)와 `속력 [TTC]` 문구(`object_motion`, 기존 라벨 위)를 표시한다. 유효한 TTC가 있으면 주황-빨강으로 표시한다. 마커 ID는 기존과 같이 `id`다.

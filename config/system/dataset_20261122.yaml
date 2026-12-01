@@ -1,0 +1,33 @@
+# 2nd dataset (캡스톤디자인2_ROSbag_2차_20261122): one full 360° scan per
+# /point_cloud_A message every 100 ms, camera at 30 Hz (one camera frame per
+# scan has the scan stamp); crane face at world x = 156.0 (gt.json
+# eval_frame ox, identical in all 10 bags).
+# Exclusion box: crane's own structure. Same sensor mount as the 1st dataset
+# (2 m behind the face, 5.669 m high), but this crane also has clusters 10-15
+# m behind the face at 6.5-10 m height (S04: x 141-146), so the box reaches
+# 20 m behind the face instead of 10 m. Ground objects (z < 4.5) are never
+# excluded. Checked on all 10 bags (docs/report_step5_risk_integration.md).
+# Dataset-derived scenario values, not a crane specification.
+lidar_merge_360:
+  ros__parameters:
+    scan_offsets: [0]
+    log_skips: false
+
+lidar_object_node:
+  ros__parameters:
+    crane:
+      face_point_x: 156.0
+      face_point_y: 0.052
+      face_normal_x: 1.0
+      face_normal_y: 0.0
+      exclusion_boxes: [136.0, -35.0, 4.5, 156.0, 35.0, 12.0]
+      # Moving crane (S10 drives +x at 0.45 m/s; /tf, no /tf_static). The
+      # face / exclusion values above hold while the LiDAR (OS1_A, on the
+      # crane) is at reference_pose [x, y, yaw_deg] = its /tf_static pose in
+      # S01-S09 (face 2.0 m ahead of the sensor; S10 GT crane_travel_m = 0
+      # at the same x). Each scan moves them with the TF at the scan stamp;
+      # the crane velocity comes from those poses. On the static bags the
+      # pose never changes: velocity exactly 0, same output as "static".
+      motion_source: tf
+      reference_pose: [154.0, 0.052, 180.0]
+# risk_node parameters: config/risk.yaml (passed separately by the launch file).

@@ -34,6 +34,7 @@ Run:
     python3 lidar/lidar_object_node.py --ros-args -p cluster.tolerance:=0.5
 """
 
+import math
 import time
 
 import numpy as np
@@ -49,7 +50,12 @@ from sensor_msgs.msg import PointCloud2
 from std_msgs.msg import String
 from visualization_msgs.msg import MarkerArray
 
-from cluster_extractor import ClusterParams, EuclideanClusterExtractor
+from cluster_extractor import (
+    ClusterParams,
+    EuclideanClusterExtractor,
+    FragmentMergeParams,
+    merge_elevated_fragments,
+)
 from lidar_voxel_node import cloud_to_xyz
 from object_estimator import (
     EstimatorParams,
@@ -59,7 +65,16 @@ from object_estimator import (
     estimate_objects,
     height_band_mask,
 )
-from crane_boundary import CraneState, PlaneBoundary, zones_from_flat
+from crane_boundary import (
+    CraneMotionEstimator,
+    CraneMotionParams,
+    CraneMount,
+    CraneState,
+    PlaneBoundary,
+    Pose2D,
+    yaw_of_quaternion,
+    zones_from_flat,
+)
 from object_messages import frame_to_json, frame_to_markers, labeled_cloud
 from object_motion import (
     MotionEstimator,
@@ -69,6 +84,7 @@ from object_motion import (
     model_info,
     motion_to_dict,
     risk_to_dict,
+    validity_preset,
 )
 from object_tracker import ObjectTracker, TrackerParams
 
@@ -86,7 +102,9 @@ TRACKER_PARAMS = (
 
 MOTION_PARAMS = tuple(MotionParams.__dataclass_fields__)
 TTC_PARAMS = tuple(TtcParams.__dataclass_fields__)
-MOTION_INT_PARAMS = ("min_hits", "point_jump_min")
+MOTION_INT_PARAMS = ("min_hits", "point_jump_min", "transient_min_samples")
+MOTION_BOOL_PARAMS = ("shape_change_trend",)
+CRANE_MOTION_PARAMS = tuple(CraneMotionParams.__dataclass_fields__)
 
 # Crane contact face of the dataset (gt.json eval_frame, face "C": world x
 # = ox, outward +x). Scenario values, not a crane specification: set them
@@ -98,6 +116,14 @@ DEFAULT_FACE_NORMAL = (1.0, 0.0)
 # the sensor). Objects centered here are "excluded", not intrusions.
 # World [x0, y0, z0, x1, y1, z1]; dataset-derived like the face.
 DEFAULT_EXCLUSION_BOXES = [388.884, -35.0, 4.5, 398.884, 35.0, 12.0]
+# Moving crane (crane.motion_source "tf"): the face / exclusion values above
+# hold while the crane frame (default: the cloud frame = the LiDAR on the
+# crane) is at crane.reference_pose [x, y, yaw_deg]; each scan moves them
+# with the TF at the scan stamp and the crane velocity comes from those
+# poses. "static" (default) keeps the fixed world values and
+# crane.velocity_x/y, exactly as before.
+CRANE_MOTION_SOURCES = ("static", "tf")
+TF_LOOKUP_TIMES = ("stamp", "latest")
 
 STARTUP_ONLY = (
     "input_topic", "output_topic", "marker_topic", "points_topic",
@@ -156,6 +182,11 @@ class LidarObjectNode(Node):
         self.declare_parameter(
             "estimate.max_height", EstimatorParams.max_height
         )
+        # Optional elevated-fragment merge (roofs / booms above a vehicle),
+        # off by default; see cluster_extractor.FragmentMergeParams.
+        self.declare_parameter("cluster.merge_elevated_fragments", False)
+        self.declare_parameter("cluster.fragment_min_elevation_m",
+                               FragmentMergeParams.min_elevation_m)
         self.declare_parameter("crop.min_height", DEFAULT_CROP_MIN_HEIGHT)
         self.declare_parameter("crop.max_height", DEFAULT_CROP_MAX_HEIGHT)
         self.declare_parameter("marker.show_labels", True)
@@ -165,6 +196,9 @@ class LidarObjectNode(Node):
                 f"tracker.{name}", getattr(TrackerParams, name)
             )
         self.declare_parameter("motion.enabled", True)
+        # "v0" (default): current validity rules. "v4": optional candidate
+        # (footprint trend + transient hold), see object_motion.py.
+        self.declare_parameter("motion.validity_preset", "v0")
         for name in MOTION_PARAMS:
             self.declare_parameter(
                 f"motion.{name}", getattr(MotionParams, name)
@@ -177,6 +211,14 @@ class LidarObjectNode(Node):
         self.declare_parameter("crane.face_normal_y", DEFAULT_FACE_NORMAL[1])
         self.declare_parameter("crane.velocity_x", 0.0)
         self.declare_parameter("crane.velocity_y", 0.0)
+        self.declare_parameter("crane.motion_source", "static")
+        self.declare_parameter("crane.frame_id", "")
+        self.declare_parameter("crane.reference_pose", [0.0, 0.0, 0.0])
+        for name in CRANE_MOTION_PARAMS:
+            self.declare_parameter(f"crane.velocity_{name}",
+                                   getattr(CraneMotionParams, name))
+        self.declare_parameter("tf.lookup_time", "stamp")
+        self.declare_parameter("tf.max_latest_age_s", 0.1)
         self.declare_parameter("crane.exclusion_enabled", True)
         self.declare_parameter("crane.exclusion_boxes",
                                DEFAULT_EXCLUSION_BOXES)
@@ -221,6 +263,7 @@ class LidarObjectNode(Node):
         self.published = 0
         self.failed = 0
         self.no_tf_frames = 0
+        self.fragment_merges = 0
         self.total_objects = 0
         self.total_rejected = 0
         self.cluster_ms = []
@@ -230,6 +273,7 @@ class LidarObjectNode(Node):
         self.total_ms = []
         self.ttc_status = {}
         self.motion_states = {}
+        self.tf_counts = {"latest_fallback": 0, "too_old": 0}
 
         self.get_logger().info(
             f"Object node started: {input_topic} -> {output_topic}, "
@@ -264,6 +308,11 @@ class LidarObjectNode(Node):
                 max_height=float(value("estimate.max_height")),
             ),
             "crop": (crop_min, crop_max),
+            "fragment_merge": (FragmentMergeParams(
+                min_elevation_m=float(
+                    value("cluster.fragment_min_elevation_m")),
+                ground_z=self.ground_z,
+            ) if bool(value("cluster.merge_elevated_fragments")) else None),
             "show_labels": bool(value("marker.show_labels")),
             "tracking": bool(value("tracker.enabled")),
             "tracker": TrackerParams(**{
@@ -273,12 +322,17 @@ class LidarObjectNode(Node):
                 for name in TRACKER_PARAMS
             }),
             "motion_enabled": bool(value("motion.enabled")),
-            "motion": MotionParams(**{
-                name: (int if name in MOTION_INT_PARAMS else float)(
-                    value(f"motion.{name}")
-                )
-                for name in MOTION_PARAMS
-            }),
+            "motion": validity_preset(
+                str(value("motion.validity_preset")),
+                MotionParams(**{
+                    name: (bool if name in MOTION_BOOL_PARAMS else
+                           int if name in MOTION_INT_PARAMS else float)(
+                        value(f"motion.{name}")
+                    )
+                    for name in MOTION_PARAMS
+                }),
+            ),
+            "validity_preset": str(value("motion.validity_preset")),
             "ttc": TtcParams(**{
                 name: float(value(f"ttc.{name}")) for name in TTC_PARAMS
             }),
@@ -295,12 +349,45 @@ class LidarObjectNode(Node):
             "show_motion": bool(value("marker.show_motion")),
             "arrow_s": _non_negative(float(value("marker.velocity_arrow_s")),
                                      "marker.velocity_arrow_s"),
+            **self._read_crane_motion(value),
+        }
+
+    @staticmethod
+    def _read_crane_motion(value):
+        source = str(value("crane.motion_source"))
+        if source not in CRANE_MOTION_SOURCES:
+            raise ValueError(
+                f"crane.motion_source must be one of {CRANE_MOTION_SOURCES}")
+        lookup = str(value("tf.lookup_time"))
+        if lookup not in TF_LOOKUP_TIMES:
+            raise ValueError(
+                f"tf.lookup_time must be one of {TF_LOOKUP_TIMES}")
+        reference = [float(v) for v in value("crane.reference_pose")]
+        if len(reference) != 3:
+            raise ValueError("crane.reference_pose needs [x, y, yaw_deg]")
+        if source == "tf" and (float(value("crane.velocity_x")) or
+                               float(value("crane.velocity_y"))):
+            raise ValueError("crane.velocity_x/y are for motion_source "
+                             "static; tf measures the velocity")
+        return {
+            "crane_source": source,
+            "crane_frame": str(value("crane.frame_id")),
+            "crane_reference": Pose2D(reference[0], reference[1],
+                                      math.radians(reference[2])),
+            "crane_motion": CraneMotionParams(**{
+                name: float(value(f"crane.velocity_{name}"))
+                for name in CRANE_MOTION_PARAMS
+            }),
+            "tf_lookup": lookup,
+            "tf_max_latest_age_s": _non_negative(
+                float(value("tf.max_latest_age_s")), "tf.max_latest_age_s"),
         }
 
     def _apply_settings(self, settings):
         self.extractor = EuclideanClusterExtractor(settings["cluster"])
         self.estimator_params = settings["estimate"]
         self.crop = settings["crop"]
+        self.fragment_merge = settings["fragment_merge"]
         self.show_labels = settings["show_labels"]
         if not settings["tracking"]:
             self.tracker = None
@@ -318,17 +405,35 @@ class LidarObjectNode(Node):
             self.motion.params = settings["motion"]
         self.motion_tracker = self.tracker
         self.ttc_params = settings["ttc"]
+        self.validity_preset = settings["validity_preset"]
         self.boundary = settings["boundary"]
         self.crane = settings["crane"]
         self.zones = settings["zones"]
         self.show_motion = settings["show_motion"]
         self.arrow_s = settings["arrow_s"]
+        self.tf_lookup = settings["tf_lookup"]
+        self.tf_max_latest_age_s = settings["tf_max_latest_age_s"]
+        self.crane_source = settings["crane_source"]
+        self.crane_frame = settings["crane_frame"]
+        self.mount = None
+        if self.crane_source == "tf":
+            self.mount = CraneMount(self.boundary,
+                                    settings["crane_reference"],
+                                    tuple(self.zones))
+            estimator = getattr(self, "crane_estimator", None)
+            if estimator is None:
+                self.crane_estimator = CraneMotionEstimator(
+                    settings["crane_motion"])
+            else:
+                estimator.params = settings["crane_motion"]
 
     def _settings_text(self):
         cluster = self.extractor.params
         estimate = self.estimator_params
         return (
             f"tolerance={cluster.tolerance}m "
+            f"fragment_merge="
+            f"{'off' if self.fragment_merge is None else self.fragment_merge.min_elevation_m} "
             f"points=[{cluster.min_points}, {cluster.max_points}] "
             f"crop={self.crop}m center={estimate.center_method} "
             f"max_footprint={estimate.max_footprint}m "
@@ -343,11 +448,20 @@ class LidarObjectNode(Node):
         face = self.boundary.describe()
         return (
             f"on(face={face['point_xy']} normal={face['normal_xy']} "
+            f"validity={self.validity_preset} "
             f"margin={self.ttc_params.safety_margin_m}m "
             f"max_ttc={self.ttc_params.max_ttc_s}s "
             f"exclusion_zones={len(self.zones)} "
-            f"crane={'static' if self.crane.static else 'moving'})"
+            f"crane={self._crane_text()} tf_lookup={self.tf_lookup})"
         )
+
+    def _crane_text(self):
+        if self.mount is None:
+            return "static" if self.crane.static else "moving(parameter)"
+        ref = self.mount.reference
+        return (f"tf(frame={self.crane_frame or '<cloud frame>'} "
+                f"reference=[{ref.x}, {ref.y}, "
+                f"{math.degrees(ref.yaw):.1f}deg])")
 
     def _tracker_text(self):
         if self.tracker is None:
@@ -376,12 +490,38 @@ class LidarObjectNode(Node):
         self.get_logger().info(f"Settings changed: {self._settings_text()}")
         return SetParametersResult(successful=True)
 
-    def lookup_pose(self, frame_id):
+    def lookup_transform(self, frame_id, stamp):
+        """world <- frame_id TF at the scan stamp (tf.lookup_time "stamp").
+
+        A static TF answers any stamp. A moving TF (/tf) that has not yet
+        reached the stamp falls back to the latest one if it is at most
+        tf.max_latest_age_s away from the stamp; otherwise None (no pose:
+        the frame is reported without world frame, never with a stale one).
+        """
+        if self.tf_lookup == "latest":
+            return self.tf_buffer.lookup_transform(
+                self.world_frame, frame_id, Time())
+        try:
+            return self.tf_buffer.lookup_transform(
+                self.world_frame, frame_id,
+                Time.from_msg(stamp))
+        except tf2_ros.ExtrapolationException:
+            latest = self.tf_buffer.lookup_transform(
+                self.world_frame, frame_id, Time())
+            age = abs(stamp_to_ns(stamp)
+                      - stamp_to_ns(latest.header.stamp)) * 1e-9
+            if age > self.tf_max_latest_age_s:
+                self.tf_counts["too_old"] += 1
+                raise
+            self.tf_counts["latest_fallback"] += 1
+            return latest
+
+    def lookup_pose(self, frame_id, stamp=None):
         """ReferencePose from TF, or None if unavailable or invalid."""
         try:
-            tf = self.tf_buffer.lookup_transform(
-                self.world_frame, frame_id, Time(),
-            ).transform
+            stamped = self.lookup_transform(
+                frame_id, stamp if stamp is not None else Time().to_msg())
+            tf = stamped.transform
             return ReferencePose(
                 (tf.rotation.x, tf.rotation.y,
                  tf.rotation.z, tf.rotation.w),
@@ -396,6 +536,19 @@ class LidarObjectNode(Node):
             )
             return None
 
+    def crane_pose(self, msg, cloud_pose):
+        """Horizontal crane pose at the scan stamp, or None."""
+        frame = self.crane_frame or msg.header.frame_id
+        if frame == msg.header.frame_id:
+            pose = cloud_pose
+        else:
+            pose = self.lookup_pose(frame, msg.header.stamp)
+        if pose is None:
+            return None
+        x, y, _ = pose.translation
+        return Pose2D(float(x), float(y),
+                      yaw_of_quaternion(pose.rotation_xyzw))
+
     def process(self, msg):
         """Returns (points, ObjectFrame, track_ids, motion) for one message.
 
@@ -404,8 +557,11 @@ class LidarObjectNode(Node):
         motion_markers).
         """
         points = cloud_to_xyz(msg)
-        pose = self.lookup_pose(msg.header.frame_id)
+        pose = self.lookup_pose(msg.header.frame_id, msg.header.stamp)
         gravity_aligned = pose is not None
+        crane_pose = None
+        if gravity_aligned and self.mount is not None:
+            crane_pose = self.crane_pose(msg, pose)
         if not gravity_aligned:
             self.no_tf_frames += 1
             pose = IDENTITY_POSE
@@ -418,6 +574,10 @@ class LidarObjectNode(Node):
             )
             points = points[band]
         groups = self.extractor.extract(points)
+        if self.fragment_merge is not None and gravity_aligned:
+            groups, merged = merge_elevated_fragments(
+                groups, pose.to_reference(points), self.fragment_merge)
+            self.fragment_merges += merged
         middle = time.perf_counter()
         objects, rejected = estimate_objects(
             points, groups, pose, self.estimator_params,
@@ -452,25 +612,51 @@ class LidarObjectNode(Node):
         motion = None
         if self.motion is not None:
             start = time.perf_counter()
-            motion = self.motion_outputs(frame, pose)
+            motion = self.motion_outputs(frame, pose, crane_pose)
             self.motion_ms.append((time.perf_counter() - start) * 1e3)
         return points, frame, track_ids, motion
 
-    def motion_outputs(self, frame, pose):
+    def crane_at(self, stamp, crane_pose):
+        """(boundary, zones, CraneState, crane_source info) for one frame.
+
+        Static: the fixed parameters, source None (output as before).
+        TF: boundary and zones moved to the crane pose at the scan stamp,
+        velocity from the pose history; no pose -> crane unknown.
+        """
+        if self.mount is None:
+            return self.boundary, self.zones, self.crane, None
+        source = {"source": "tf",
+                  "frame_id": self.crane_frame or "<cloud frame>",
+                  "reference_pose": self.mount.describe()["reference_pose"]}
+        if crane_pose is None:
+            source["pose_xy_yaw"] = None
+            return (self.boundary, self.zones, CraneState(known=False),
+                    source)
+        crane = self.crane_estimator.update(stamp, crane_pose)
+        boundary, zones = self.mount.at(crane_pose)
+        source["pose_xy_yaw"] = [round(crane_pose.x, 3),
+                                 round(crane_pose.y, 3),
+                                 round(math.degrees(crane_pose.yaw), 3)]
+        return boundary, zones, crane, source
+
+    def motion_outputs(self, frame, pose, crane_pose=None):
         """Velocity validity, boundary distance and TTC of a tracked frame.
 
         Returns (object_extras, frame_extras, motion_markers).
         """
         world = frame.gravity_aligned
         stamp = frame.stamp_ns
+        boundary, zones, crane, crane_source = self.crane_at(
+            stamp, crane_pose)
+        if self.mount is not None and crane_pose is None:
+            world = False   # moving crane without pose: no boundary at all
         motions = self.motion.update(self.tracker, stamp, frame.objects,
-                                     world)
+                                     frame.gravity_aligned)
         extras, markers = [], []
         for obj, motion in zip(frame.objects, motions):
             risk = assess_boundary(
                 motion, obj.bbox_min, obj.bbox_max, obj.center_reference,
-                self.boundary, self.ttc_params, self.crane, self.zones,
-                world,
+                boundary, self.ttc_params, crane, zones, world,
             )
             self._count(motion.state, risk.status)
             extras.append({"motion": motion_to_dict(motion),
@@ -486,8 +672,8 @@ class LidarObjectNode(Node):
             box_min = np.concatenate([center[:2] - half, center[2:]])
             box_max = np.concatenate([center[:2] + half, center[2:]])
             risk = assess_boundary(
-                motion, box_min, box_max, center, self.boundary,
-                self.ttc_params, self.crane, self.zones, world,
+                motion, box_min, box_max, center, boundary,
+                self.ttc_params, crane, zones, world,
             )
             predicted.append({
                 "track_id": track.id,
@@ -496,9 +682,9 @@ class LidarObjectNode(Node):
                 "motion": motion_to_dict(motion),
                 "crane_boundary": risk_to_dict(risk),
             })
-        frame_extras = model_info(self.boundary, self.motion.params,
-                                  self.ttc_params, self.crane, self.zones,
-                                  frame.reference_frame)
+        frame_extras = model_info(boundary, self.motion.params,
+                                  self.ttc_params, crane, zones,
+                                  frame.reference_frame, crane_source)
         frame_extras["predicted_tracks"] = predicted
         return extras, frame_extras, markers
 
@@ -601,6 +787,7 @@ class LidarObjectNode(Node):
             f"no_tf_frames={self.no_tf_frames}, "
             f"objects_per_frame={mean:.1f}, "
             f"rejected={self.total_rejected}, "
+            f"fragment_merges={self.fragment_merges}, "
             f"cluster {self._timing(self.cluster_ms)}, "
             f"estimate {self._timing(self.estimate_ms)}, "
             f"track {self._timing(self.track_ms)}, "
@@ -612,6 +799,16 @@ class LidarObjectNode(Node):
                 f"Motion stats: states={self.motion_states}, "
                 f"ttc_status={self.ttc_status}"
             )
+        crane = ""
+        if self.mount is not None:
+            crane = (f", crane_velocity resets="
+                     f"{self.crane_estimator.resets} outliers="
+                     f"{self.crane_estimator.outliers}")
+        self.get_logger().info(
+            f"TF stats: lookup={self.tf_lookup}, "
+            f"latest_fallback={self.tf_counts['latest_fallback']}, "
+            f"too_old={self.tf_counts['too_old']}{crane}"
+        )
         if self.tracker is not None:
             self.get_logger().info(
                 f"Tracker stats: tracks_created={self.tracker.next_id}, "

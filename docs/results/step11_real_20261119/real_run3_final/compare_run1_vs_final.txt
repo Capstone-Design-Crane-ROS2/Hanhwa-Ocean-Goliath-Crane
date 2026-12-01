@@ -1,0 +1,9 @@
+s01_standing                 frames 409->411 | levels {'WARNING': 409} -> {'NORMAL': 1, 'CAUTION': 208, 'WARNING': 202} | raw WARNING 409->117 | out-of-view-only WARNING 341->49
+s02_walking                  frames 309->310 | levels {'WARNING': 309} -> {'WARNING': 310} | raw WARNING 309->310 | out-of-view-only WARNING 0->0
+s03_squatting                frames 179->180 | levels {'WARNING': 179} -> {'WARNING': 180} | raw WARNING 45->41 | out-of-view-only WARNING 18->14
+s04_free_moving              frames 829->830 | levels {'WARNING': 829} -> {'WARNING': 830} | raw WARNING 829->824 | out-of-view-only WARNING 143->137
+s05_line_up                  frames 456->460 | levels {'WARNING': 86, 'CAUTION': 370} -> {'WARNING': 90, 'CAUTION': 370} | raw WARNING 35->33 | out-of-view-only WARNING 32->30
+s06_dispersing               frames 150->150 | levels {'NORMAL': 22, 'CAUTION': 128} -> {'NORMAL': 29, 'CAUTION': 121} | raw WARNING 0->0 | out-of-view-only WARNING 0->0
+s07_gathering                frames 116->116 | levels {'NORMAL': 1, 'CAUTION': 88, 'WARNING': 27} -> {'NORMAL': 1, 'CAUTION': 88, 'WARNING': 27} | raw WARNING 16->16 | out-of-view-only WARNING 0->0
+s08_empty                    frames 848->848 | levels {'WARNING': 447, 'CAUTION': 165, 'NORMAL': 236} -> {'WARNING': 213, 'CAUTION': 49, 'NORMAL': 586} | raw WARNING 122->84 | out-of-view-only WARNING 73->35
+s09_near_pass_pair_walk      frames 521->523 | levels {'NORMAL': 1, 'CAUTION': 428, 'WARNING': 92} -> {'NORMAL': 1, 'CAUTION': 427, 'WARNING': 95} | raw WARNING 34->28 | out-of-view-only WARNING 22->18

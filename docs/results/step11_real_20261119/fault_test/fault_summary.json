@@ -1,0 +1,70 @@
+{
+ "input_frames": 266,
+ "risk_frames": 242,
+ "missing": 24,
+ "level_topic_matches_state": true,
+ "levels": {
+  "FAULT": 48,
+  "NORMAL": 31,
+  "CAUTION": 151,
+  "WARNING": 12
+ },
+ "faults": {
+  "no_input": 8,
+  "not_world_frame": 48,
+  "stale_input": 13
+ },
+ "problems": {},
+ "timeline": [
+  [
+   "FAULT",
+   "not_world_frame",
+   48
+  ],
+  [
+   "NORMAL",
+   null,
+   1
+  ],
+  [
+   "CAUTION",
+   null,
+   29
+  ],
+  [
+   "NORMAL",
+   null,
+   1
+  ],
+  [
+   "CAUTION",
+   null,
+   1
+  ],
+  [
+   "WARNING",
+   null,
+   12
+  ],
+  [
+   "NORMAL",
+   null,
+   1
+  ],
+  [
+   "CAUTION",
+   null,
+   104
+  ],
+  [
+   "NORMAL",
+   null,
+   28
+  ],
+  [
+   "CAUTION",
+   null,
+   17
+  ]
+ ]
+}

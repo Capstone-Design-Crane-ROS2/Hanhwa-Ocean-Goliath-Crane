@@ -1,0 +1,202 @@
+{
+ "real_20261119_150530_s01_standing": {
+  "bag_scans": 411,
+  "chain": {
+   "point_cloud_A": [
+    411,
+    0,
+    0
+   ],
+   "point_cloud_360": [
+    410,
+    0,
+    1
+   ],
+   "points_roi": [
+    410,
+    0,
+    1
+   ],
+   "points_voxel": [
+    410,
+    0,
+    1
+   ],
+   "points_preprocessed": [
+    410,
+    0,
+    1
+   ],
+   "objects": [
+    407,
+    0,
+    4
+   ]
+  },
+  "stamps_match_bag": true,
+  "missing_scans": 4,
+  "gravity_aligned": "407/407",
+  "objects_per_frame_p50": 20.0,
+  "fov_person_per_frame_p50_max": [
+   4.0,
+   8
+  ],
+  "fov_tracks": 21,
+  "track_len_top5": [
+   376,
+   330,
+   235,
+   195,
+   185
+  ],
+  "dup_track_id_in_frame": 0,
+  "interior_births_deaths": [
+   3,
+   3
+  ],
+  "centre_jumps_gt1m": 4,
+  "fov_motion_share": {
+   "stationary": 0.414,
+   "unknown": 0.386,
+   "moving": 0.2
+  },
+  "unknown_reasons_top3": {
+   "shape_jump": 453,
+   "shape_changing": 87,
+   "inconsistent": 72
+  },
+  "risk": {
+   "input": 407,
+   "risk_frames": 407,
+   "missing": 0,
+   "duplicate": 0,
+   "level_matches": true,
+   "levels": {
+    "NORMAL": 1,
+    "CAUTION": 204,
+    "WARNING": 202
+   },
+   "faults": {
+    "no_input": 16,
+    "stale_input": 5
+   },
+   "problems": {},
+   "markers_msgs": 428,
+   "dominant_status": {
+    "not_approaching": 258,
+    "velocity_unknown": 95,
+    "valid": 54
+   },
+   "object_status": {
+    "velocity_unknown": 3442,
+    "excluded": 3436,
+    "not_approaching": 1316,
+    "valid": 60,
+    "beyond_range": 52
+   },
+   "valid_ttc_objects": 60,
+   "assess_p95_ms": 1.345
+  },
+  "log_errors": 0,
+  "ground": "received=410, published=410, failed=0, fit=410, hold=0, passthrough=0, points_in=1002677, points_out=213482, removed=78."
+ },
+ "real_20261119_150530_s05_line_up": {
+  "bag_scans": 460,
+  "chain": {
+   "point_cloud_A": [
+    460,
+    0,
+    0
+   ],
+   "point_cloud_360": [
+    460,
+    0,
+    0
+   ],
+   "points_roi": [
+    460,
+    0,
+    0
+   ],
+   "points_voxel": [
+    460,
+    0,
+    0
+   ],
+   "points_preprocessed": [
+    460,
+    0,
+    0
+   ],
+   "objects": [
+    457,
+    0,
+    3
+   ]
+  },
+  "stamps_match_bag": true,
+  "missing_scans": 3,
+  "gravity_aligned": "457/457",
+  "objects_per_frame_p50": 18.0,
+  "fov_person_per_frame_p50_max": [
+   4.0,
+   8
+  ],
+  "fov_tracks": 21,
+  "track_len_top5": [
+   350,
+   269,
+   237,
+   125,
+   120
+  ],
+  "dup_track_id_in_frame": 0,
+  "interior_births_deaths": [
+   8,
+   6
+  ],
+  "centre_jumps_gt1m": 6,
+  "fov_motion_share": {
+   "unknown": 0.49,
+   "stationary": 0.313,
+   "moving": 0.196
+  },
+  "unknown_reasons_top3": {
+   "shape_jump": 761,
+   "unconfirmed_track": 47,
+   "initializing": 33
+  },
+  "risk": {
+   "input": 457,
+   "risk_frames": 457,
+   "missing": 0,
+   "duplicate": 0,
+   "level_matches": true,
+   "levels": {
+    "WARNING": 87,
+    "CAUTION": 370
+   },
+   "faults": {
+    "no_input": 16,
+    "stale_input": 5
+   },
+   "problems": {},
+   "markers_msgs": 478,
+   "dominant_status": {
+    "not_approaching": 297,
+    "velocity_unknown": 160
+   },
+   "object_status": {
+    "velocity_unknown": 4399,
+    "excluded": 2468,
+    "not_approaching": 1473,
+    "beyond_range": 75,
+    "valid": 1
+   },
+   "valid_ttc_objects": 1,
+   "assess_p95_ms": 1.315
+  },
+  "log_errors": 0,
+  "ground": "received=460, published=460, failed=0, fit=460, hold=0, passthrough=0, points_in=1130837, points_out=296267, removed=73."
+ }
+}

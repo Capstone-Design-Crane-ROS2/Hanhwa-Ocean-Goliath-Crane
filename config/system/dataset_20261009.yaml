@@ -1,0 +1,34 @@
+# 1st dataset (캡스톤디자인2_ROSbag_20261009): three 120° scans per camera
+# frame, crane face at world x = 398.884 (gt.json eval_frame ox).
+# Face and the first exclusion box are the code defaults (crane structure).
+# The other six boxes are static non-GT clusters found in all 35 bags next to
+# the crane face (risk replay 2026-11-23, docs/report_step5_risk_integration.md):
+#   (400.0, -12.5, z 1.2) 0.4 m from the face   (400.8, 29.5, z 0.5) 1.5 m
+#   (406.9,  27.0, z 3.1) 7.4 m                 (382.8, 24.7, z 5.6) behind
+#   (399.5,  22.5, z 7.8) 0.5 m                 (395.5, 22.8, z 2.0) behind
+# probably crane legs / site structures; without these boxes every frame of
+# every bag is WARNING. Exclusion is by object center: anything centered in a
+# box (also a person) is "excluded". No GT box of the 35 bags comes closer
+# than 1.6 m horizontally. Dataset-derived scenario values, not a crane or
+# site specification.
+lidar_merge_360:
+  ros__parameters:
+    scan_offsets: [-1, 0, 1]
+    log_skips: true
+
+lidar_object_node:
+  ros__parameters:
+    crane:
+      face_point_x: 398.884
+      face_point_y: 0.052
+      face_normal_x: 1.0
+      face_normal_y: 0.0
+      exclusion_boxes: [
+        388.884, -35.0, 4.5, 398.884, 35.0, 12.0,
+        399.3, -13.2, 0.5, 400.7, -11.8, 2.0,
+        400.0, 28.8, 0.0, 401.5, 30.2, 1.2,
+        406.0, 25.8, 2.5, 407.8, 28.3, 4.0,
+        382.0, 24.0, 5.0, 383.5, 25.3, 6.2,
+        398.8, 21.0, 7.2, 400.1, 24.0, 8.4,
+        394.8, 22.1, 1.5, 396.1, 23.4, 2.5]
+# risk_node parameters: config/risk.yaml (passed separately by the launch file).

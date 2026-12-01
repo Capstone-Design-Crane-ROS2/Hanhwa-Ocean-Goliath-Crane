@@ -1,0 +1,15 @@
+1796049482.183781195 play S07 (no world TF)
+1796049487.187822383 start static TF
+1796049490.191802665 kill risk_node
+risk exit 0
+1796049492.328961023 restart risk_node
+1796049495.455268277 S07 ended
+1796049498.458846225 play S06 (earlier stamps)
+1796049514.118594579 S06 ended
+1796049516.122526223 SIGINT risk_node (idle, stale_input faults)
+risk2 exit 0
+1796049519.311015585 SIGTERM risk_node (idle)
+risk3 exit 0
+tf exit 0
+launch exit 0
+FAULT_TEST_DONE

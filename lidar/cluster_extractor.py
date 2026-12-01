@@ -114,3 +114,99 @@ class EuclideanClusterExtractor:
         groups = np.split(valid[order], boundaries) if len(order) else []
         groups.sort(key=lambda group: group[0])
         return [group.astype(np.int64) for group in groups]
+
+
+# ---------------------------------------------------------------------------
+# Optional: elevated-fragment merge (off by default)
+
+
+@dataclass(frozen=True)
+class FragmentMergeParams:
+    """Merge a cluster floating above a ground-standing cluster into it.
+
+    A fragment F joins body B (world coordinates, z up, ground at ground_z)
+    only when ALL hold:
+        F's lowest point >= ground_z + min_elevation_m (F does not touch
+            the ground: roofs, booms; people, cones, crouching workers and
+            anything else standing on the ground are never merged)
+        F is not column-shaped (height >= 1.0 m and footprint <= 1.2 m:
+            a person standing on a truck bed stays separate)
+        B's lowest point < ground_z + body_max_bottom_m (B stands on the
+            ground: a vehicle, not another floating part)
+        points(F) <= max_ratio * points(B)
+        >= min_inside of F's points lie in B's xy box widened by widen_m
+        3D gap(F, B) <= max_gap_m
+    One pass, largest clusters first, no chains. Candidate C3 of
+    docs/report_step10_risk_dynamic_crane.md (tools/exp_split_merge.py
+    metrics); not enabled anywhere by default.
+    """
+
+    min_elevation_m: float = 1.5
+    body_max_bottom_m: float = 0.5
+    max_ratio: float = 0.5
+    min_inside: float = 0.75
+    widen_m: float = 0.3
+    max_gap_m: float = 1.2
+    ground_z: float = 0.0
+
+    def __post_init__(self):
+        for name in ("min_elevation_m", "body_max_bottom_m", "max_ratio",
+                     "min_inside", "widen_m", "max_gap_m", "ground_z"):
+            if not np.isfinite(getattr(self, name)):
+                raise ValueError(f"{name} must be finite")
+        for name in ("min_elevation_m", "body_max_bottom_m", "max_ratio",
+                     "widen_m", "max_gap_m"):
+            if getattr(self, name) < 0:
+                raise ValueError(f"{name} must be >= 0")
+        if not 0 <= self.min_inside <= 1:
+            raise ValueError("min_inside must be in [0, 1]")
+
+
+def _column_shaped(world):
+    lo, hi = world.min(axis=0), world.max(axis=0)
+    return hi[2] - lo[2] >= 1.0 and max(hi[:2] - lo[:2]) <= 1.2
+
+
+def merge_elevated_fragments(groups, world, params=None):
+    """Returns (groups, merged count). world: (N, 3) world points of the
+    same indexing as the groups. Order: by lowest point index, as the
+    extractor."""
+    p = params or FragmentMergeParams()
+    if len(groups) < 2:
+        return list(groups), 0
+    world = np.asarray(world, dtype=np.float64)
+    order = sorted(range(len(groups)), key=lambda i: -len(groups[i]))
+    lows = {i: world[groups[i], 2].min() - p.ground_z for i in order}
+    roots, parent, trees = [], {}, {}
+    for i in order:
+        pts = world[groups[i]]
+        target = None
+        if lows[i] >= p.min_elevation_m and not _column_shaped(pts):
+            best = 0.0
+            for k in roots:
+                body = world[groups[k]]
+                if (lows[k] >= p.body_max_bottom_m
+                        or len(pts) > p.max_ratio * len(body)):
+                    continue
+                lo = body[:, :2].min(axis=0) - p.widen_m
+                hi = body[:, :2].max(axis=0) + p.widen_m
+                inside = float(np.all((pts[:, :2] >= lo)
+                                      & (pts[:, :2] <= hi), axis=1).mean())
+                if inside < p.min_inside or inside <= best:
+                    continue
+                if k not in trees:
+                    trees[k] = cKDTree(body)
+                if trees[k].query(pts, k=1)[0].min() > p.max_gap_m:
+                    continue
+                target, best = k, inside
+        if target is None:
+            roots.append(i)
+        else:
+            parent[i] = target
+    merged = {r: [groups[r]] for r in roots}
+    for i, k in parent.items():
+        merged[k].append(groups[i])
+    out = [np.sort(np.concatenate(merged[r])).astype(np.int64)
+           for r in roots]
+    out.sort(key=lambda g: g[0])
+    return out, len(parent)
