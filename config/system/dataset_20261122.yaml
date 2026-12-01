@@ -21,4 +21,13 @@ lidar_object_node:
       face_normal_x: 1.0
       face_normal_y: 0.0
       exclusion_boxes: [136.0, -35.0, 4.5, 156.0, 35.0, 12.0]
+      # Moving crane (S10 drives +x at 0.45 m/s; /tf, no /tf_static). The
+      # face / exclusion values above hold while the LiDAR (OS1_A, on the
+      # crane) is at reference_pose [x, y, yaw_deg] = its /tf_static pose in
+      # S01-S09 (face 2.0 m ahead of the sensor; S10 GT crane_travel_m = 0
+      # at the same x). Each scan moves them with the TF at the scan stamp;
+      # the crane velocity comes from those poses. On the static bags the
+      # pose never changes: velocity exactly 0, same output as "static".
+      motion_source: tf
+      reference_pose: [154.0, 0.052, 180.0]
 # risk_node parameters: config/risk.yaml (passed separately by the launch file).

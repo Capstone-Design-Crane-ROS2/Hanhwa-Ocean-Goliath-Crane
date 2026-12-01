@@ -7,8 +7,9 @@ recomputed here: distance, closing speed and TTC are the published values.
 Levels (development thresholds, NOT safety criteria):
     WARNING  valid TTC <= t_warn_s, or crane_boundary.distance_m <= d_warn_m
     CAUTION  valid TTC <= t_caution_s, or distance <= d_caution_m, or
-             velocity uncertain (motion.valid false) and distance <=
-             d_unknown_m
+             velocity uncertain (motion.valid false, or ttc_status
+             velocity_unknown: also an unknown moving-crane velocity) and
+             distance <= d_unknown_m
     NORMAL   none of the above
 The distance is always crane_boundary.distance_m (object box to the crane
 face), never the sensor distance distance_m.
@@ -239,7 +240,10 @@ def evaluate_object(entry, params, predicted=False):
         base["ttc_range_s"] = boundary.get("ttc_range_s")
     if entry.get("track_id") is None:
         ttc = None   # unconfirmed object: distance rules only
-    uncertain = not motion.get("valid", False)
+    # velocity_unknown also covers a valid object velocity with an unknown
+    # crane velocity (moving crane, first scan / TF gap): no TTC either way.
+    uncertain = (not motion.get("valid", False)
+                 or status == "velocity_unknown")
     level, reasons = rule_level(ttc, distance, uncertain, params,
                                         widen=False)
     clear, _ = rule_level(ttc, distance, uncertain, params,

@@ -416,9 +416,15 @@ class OtherCasesTest(unittest.TestCase):
         _, motion, risk, _ = run_single(runner, boxes, times)[-1]
         self.assertEqual(motion.state, "stationary")
         self.assertAlmostEqual(risk.closing_speed, 1.0, delta=0.1)
-        # A stationary object gets no TTC even then: the first model only
-        # rates moving objects (documented limitation).
-        self.assertEqual(risk.status, "not_approaching")
+        # A stationary object approached by the moving crane gets a TTC
+        # from the relative velocity (15 m / 1 m/s > max_ttc 10 s here).
+        self.assertEqual(risk.status, "beyond_range")
+        near = trajectory((8.0, 0.0, 1.0), (0.0, 0.0, 0.0), times)
+        runner = Runner(crane=CraneState((1.0, 0.0)))
+        _, motion, risk, _ = run_single(runner, near, times)[-1]
+        self.assertEqual(motion.state, "stationary")
+        self.assertEqual(risk.status, "valid")
+        self.assertAlmostEqual(risk.ttc, 7.0, delta=0.7)   # box face at 7
 
     def test_coasting_track_is_marked_predicted(self):
         times = stamps(40, [66.7])

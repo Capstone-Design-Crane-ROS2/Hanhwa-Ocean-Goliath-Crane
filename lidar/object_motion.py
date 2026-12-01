@@ -24,6 +24,9 @@ Velocity:
                                S7 truck next to the wall)
             high_uncertainty   1-sigma horizontal speed > max_speed_std
             implausible_speed  speed > max_speed
+            transient          (optional, transient_window_s > 0) velocity
+                               of the last transient_window_s differs from
+                               the Kalman one (start / stop)
             inconsistent       Kalman velocity differs from the least-squares
                                velocity of the measured centers over the
                                last window_s by more than
@@ -34,21 +37,25 @@ Velocity:
     The window velocity (finite difference over a window, not two frames) is
     the cross-check; the published velocity is always the Kalman one.
 
-TTC (first approach-risk indicator, plane boundary, crane assumed static):
+TTC (first approach-risk indicator, plane boundary):
     distance  = signed horizontal distance from the boundary to the nearest
                 point of the object's world box (not the center, not the
                 sensor distance)
     closing   = -normal . (v_object - v_crane), > 0 means approaching
     TTC       = (distance - safety_margin) / closing, assuming the current
-                velocity is kept. Only computed when the velocity is valid
-                and the object approaches; otherwise ttc is None and
-                ttc_status says why. A range [d / (c + k*sigma_c),
+                velocities are kept. Only computed when the velocity is
+                valid and the object approaches; otherwise ttc is None and
+                ttc_status says why. Static crane (default): the object
+                itself must be "moving". Moving crane: a "stationary"
+                object (ground velocity taken as 0) also gets a TTC when
+                the crane closes in on it faster than min_closing_speed;
+                unknown crane velocity gives velocity_unknown. A range [d / (c + k*sigma_c),
                 d / (c - k*sigma_c)] reflects the velocity uncertainty
                 (upper end None when c - k*sigma_c <= 0).
 """
 
 from collections import deque
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from typing import Optional
 
 import numpy as np
@@ -64,6 +71,11 @@ TTC_STATUSES = (
 INDICATOR_NOTE = (
     "first-order approach-risk indicator: plane boundary, crane assumed "
     "static, current velocity assumed constant; not a collision prediction"
+)
+INDICATOR_NOTE_MOVING_CRANE = (
+    "first-order approach-risk indicator: plane boundary moved with the "
+    "crane pose (TF), relative velocity, current velocities assumed "
+    "constant; not a collision prediction"
 )
 
 
@@ -88,23 +100,64 @@ class MotionParams:
     shape_change_min_m: float = 0.5
     window_s: float = 1.0
     max_window_mismatch: float = 0.3
+    # Optional rules (off by default = the rules above, unchanged). Preset
+    # "v4" (validity_preset) turns both on; experiment origin:
+    # tools/exp_motion_validity.py V4, docs/report_step8_dataset2_velocity.md.
+    # shape_change_trend: shape_changing tests the least-squares footprint
+    #   TREND over window_s (slope * window_s) instead of its range, so a
+    #   periodic gait change passes and monotonic growth (emerging from
+    #   occlusion) is still held.
+    shape_change_trend: bool = False
+    # transient_window_s > 0: "transient" (unknown) when the least-squares
+    #   velocity of the last transient_window_s (>= transient_min_samples
+    #   samples spanning >= 60 % of it) differs from the Kalman velocity by
+    #   more than transient_mismatch (start / stop: the Kalman lags).
+    transient_window_s: float = 0.0
+    transient_mismatch: float = 0.4
+    transient_min_samples: int = 4
 
     def __post_init__(self):
         for name in ("min_track_age_s", "max_speed_std", "stationary_speed",
                      "max_speed", "size_jump_ratio", "size_jump_min_m",
                      "point_jump_ratio", "anomaly_hold_s",
                      "shape_change_ratio", "shape_change_min_m", "window_s",
-                     "max_window_mismatch"):
+                     "max_window_mismatch", "transient_window_s",
+                     "transient_mismatch"):
             value = getattr(self, name)
             if not np.isfinite(value) or value < 0:
                 raise ValueError(f"{name} must be finite and >= 0")
         for name in ("max_speed_std", "max_speed", "window_s"):
             if getattr(self, name) <= 0:
                 raise ValueError(f"{name} must be > 0")
-        for name in ("min_hits", "point_jump_min"):
+        for name in ("min_hits", "point_jump_min", "transient_min_samples"):
             value = getattr(self, name)
             if int(value) != value or value < 0:
                 raise ValueError(f"{name} must be an integer >= 0")
+        if self.transient_window_s > self.window_s:
+            raise ValueError("transient_window_s must be <= window_s")
+
+
+VALIDITY_PRESETS = ("v0", "v4")
+
+
+def validity_preset(name, params=None):
+    """MotionParams for a validity preset on top of params.
+
+    v0: params unchanged (current rules, default).
+    v4: footprint trend + transient hold (0.4 s window, 0.3 m/s, >= 4
+        samples) + size_jump_min_m 0.8 m: the V4 reported in
+        docs/report_step8_dataset2_velocity.md section 9 (window / threshold
+        chosen there on S04/S08/S09). OPTIONAL, not the default:
+        see docs/report_step10_risk_dynamic_crane.md).
+    """
+    params = params or MotionParams()
+    if name == "v0":
+        return params
+    if name == "v4":
+        return replace(params, shape_change_trend=True, size_jump_min_m=0.8,
+                       transient_window_s=0.4, transient_mismatch=0.3,
+                       transient_min_samples=4)
+    raise ValueError(f"validity preset must be one of {VALIDITY_PRESETS}")
 
 
 @dataclass(frozen=True)
@@ -170,6 +223,12 @@ class _History:
     point_count: Optional[int] = None
     anomaly_until_ns: int = -1
     last_stamp_ns: int = -1
+
+
+def _ls_slope(t, values):
+    A = np.stack([t, np.ones_like(t)], axis=1)
+    coeffs, *_ = np.linalg.lstsq(A, values, rcond=None)
+    return coeffs[0]
 
 
 def _window_velocity(samples, stamp_ns, window_s):
@@ -290,6 +349,8 @@ class MotionEstimator:
 
     def _shape_changing(self, history):
         p = self.params
+        if p.shape_change_trend:
+            return self._shape_trend(history)
         sizes = np.array([size for _, _, size in history.samples])
         if len(sizes) < 2:
             return False
@@ -297,6 +358,36 @@ class MotionEstimator:
         limit = np.maximum(p.shape_change_ratio * np.median(sizes, axis=0),
                            p.shape_change_min_m)
         return bool(np.any(spread > limit))
+
+    def _shape_trend(self, history):
+        p = self.params
+        samples = list(history.samples)
+        if len(samples) < 4:
+            return False
+        t = np.array([(st - samples[-1][0]) * 1e-9 for st, _, _ in samples])
+        if t.max() - t.min() < p.window_s / 2:
+            return False
+        sizes = np.array([size for _, _, size in samples])
+        trend = np.abs(_ls_slope(t, sizes)) * p.window_s
+        limit = np.maximum(p.shape_change_ratio * np.median(sizes, axis=0),
+                           p.shape_change_min_m)
+        return bool(np.any(trend > limit))
+
+    def _transient(self, history, stamp_ns, velocity):
+        """Short-window velocity disagrees with the Kalman one."""
+        p = self.params
+        if p.transient_window_s <= 0 or history is None:
+            return False
+        t0 = stamp_ns - int(p.transient_window_s * 1e9)
+        pts = [(st, xy) for st, xy, _ in history.samples if st >= t0]
+        if len(pts) < p.transient_min_samples:
+            return False
+        t = np.array([(st - stamp_ns) * 1e-9 for st, _ in pts])
+        if t.max() - t.min() < p.transient_window_s * 0.6:
+            return False
+        v_short = _ls_slope(t, np.array([xy for _, xy in pts]))
+        return bool(np.linalg.norm(v_short - velocity)
+                    > p.transient_mismatch)
 
     def _unknown(self, track, reason, stamp_ns=None, measured=True):
         if track is None:
@@ -339,6 +430,8 @@ class MotionEstimator:
                 or (speed >= p.stationary_speed
                     and np.linalg.norm(window_v) < p.stationary_speed)):
             reason = "inconsistent"
+        elif self._transient(history, stamp_ns, v):
+            reason = "transient"
         else:
             reason = None
 
@@ -375,9 +468,18 @@ def assess_boundary(motion, bbox_min, bbox_max, center, boundary,
     distance = boundary.distance(bbox_min, bbox_max)
     closing = closing_std = None
     direction = "unknown"
-    if motion.valid:
+    # Moving crane, object judged stationary (Kalman and window speed both
+    # below stationary_speed): its ground velocity is taken as 0, so the
+    # closing speed is the crane's. Its Kalman velocity sigma (about
+    # 0.45-0.6 m/s for a standing person) would otherwise hide a slow crane
+    # (0.45 m/s) in the significance test; it stays in closing_std / the
+    # TTC range as a diagnostic.
+    still_object = (motion.valid and crane.known and not crane.static
+                    and motion.state == "stationary")
+    if motion.valid and crane.known:
         n = boundary.normal(bbox_min, bbox_max)
-        v_rel = motion.velocity - crane.velocity
+        v_object = np.zeros(2) if still_object else motion.velocity
+        v_rel = v_object - crane.velocity
         closing = float(-(n @ v_rel))
         closing_std = float(np.sqrt(max(n @ motion.velocity_cov @ n, 0.0)))
         if closing > params.min_closing_speed:
@@ -398,10 +500,14 @@ def assess_boundary(motion, bbox_min, bbox_max, center, boundary,
     remaining = distance - params.safety_margin_m
     if remaining <= 0:
         return risk("within_margin")
-    if not motion.valid:
+    if not motion.valid or not crane.known:
         return risk("velocity_unknown")
-    if (motion.state != "moving" or direction != "approaching"
-            or closing - params.sigma_k * closing_std <= 0):
+    # Static crane: only a moving object can approach (stationary jitter
+    # gives no TTC). Moving crane: the relative velocity decides.
+    if ((crane.static and motion.state != "moving")
+            or direction != "approaching"
+            or (not still_object
+                and closing - params.sigma_k * closing_std <= 0)):
         return risk("not_approaching")
     ttc = remaining / closing
     if ttc > params.max_ttc_s:
@@ -455,8 +561,23 @@ def risk_to_dict(risk):
     }
 
 
+def crane_motion_info(crane, source=None):
+    """crane_boundary_model.crane_motion: "static_assumed" (fixed crane,
+    unchanged output) or a dict. source: None for the parameter velocity,
+    else a dict from the moving-crane source (merged in)."""
+    if source is None:
+        return ("static_assumed" if crane.static else
+                {"velocity_xy": _r(crane.velocity)})
+    out = dict(source)
+    out["known"] = crane.known
+    out["velocity_xy"] = _r(crane.velocity) if crane.known else None
+    out["speed_mps"] = (_r(float(np.linalg.norm(crane.velocity)))
+                        if crane.known else None)
+    return out
+
+
 def model_info(boundary, motion_params, ttc_params, crane=None, zones=(),
-               reference_frame="world"):
+               reference_frame="world", crane_source=None):
     """Top-level JSON description of how motion and TTC were computed."""
     crane = crane or CraneState()
     return {
@@ -466,12 +587,19 @@ def model_info(boundary, motion_params, ttc_params, crane=None, zones=(),
             "components": "horizontal_xy",
             "stationary_speed_mps": motion_params.stationary_speed,
             "max_speed_std_mps": motion_params.max_speed_std,
+            **({} if not (motion_params.shape_change_trend
+                          or motion_params.transient_window_s > 0) else
+               {"optional_rules": {
+                   "shape_change_trend": motion_params.shape_change_trend,
+                   "transient_window_s": motion_params.transient_window_s,
+                   "transient_mismatch_mps":
+                       motion_params.transient_mismatch,
+                   "size_jump_min_m": motion_params.size_jump_min_m}}),
         },
         "crane_boundary_model": {
             "boundary": boundary.describe(),
             "reference_frame": reference_frame,
-            "crane_motion": ("static_assumed" if crane.static else
-                             {"velocity_xy": _r(crane.velocity)}),
+            "crane_motion": crane_motion_info(crane, crane_source),
             "distance": "nearest_box_point_to_boundary",
             "safety_margin_m": ttc_params.safety_margin_m,
             "max_ttc_s": ttc_params.max_ttc_s,
@@ -480,6 +608,7 @@ def model_info(boundary, motion_params, ttc_params, crane=None, zones=(),
             "exclusion_zones": [zone.describe() for zone in zones],
             "ttc_definition": ("(distance - safety_margin) / closing_speed,"
                                " current velocity assumed constant"),
-            "note": INDICATOR_NOTE,
+            "note": (INDICATOR_NOTE if crane_source is None
+                     else INDICATOR_NOTE_MOVING_CRANE),
         },
     }

@@ -537,3 +537,96 @@ class PredictedTrackTest(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class MovingCraneUncertainTest(unittest.TestCase):
+    def test_unknown_crane_velocity_uses_uncertain_rule(self):
+        # object velocity valid, crane velocity unknown (moving crane, first
+        # scan / TF gap): no TTC, so the uncertain-velocity rule applies
+        entry = obj(7.5, state="stationary", status="velocity_unknown")
+        self.assertEqual(evaluate_object(entry, RiskParams()).level, CAUTION)
+        entry = obj(8.5, state="stationary", status="velocity_unknown")
+        self.assertEqual(evaluate_object(entry, RiskParams()).level, NORMAL)
+
+
+def person_frames(valid_every, n=110, start_d=13.0, speed=1.2):
+    """Person walking straight at the face at 1.2 m/s (S04-like), 0.1 s
+    frames. valid_every: velocity published on frame k when k % 5 <
+    valid_every (5: always, 2: 40 % like S04 approach, 0: never like S04
+    recede 3 %); otherwise motion unknown (shape_changing)."""
+    frames = []
+    for k in range(n):
+        d = round(start_d - speed * k * 0.1, 6)
+        if d <= 0.5:
+            break
+        if k % 5 < valid_every:
+            ttc = d / speed
+            entry = (obj(d, ttc=round(ttc, 2), closing=speed)
+                     if ttc <= 10.0 else
+                     obj(d, status="beyond_range", closing=speed))
+        else:
+            entry = obj(d, state="unknown")
+        frames.append((d, frame(S + k * DT, [entry])))
+    return frames
+
+
+class PersonApproachNullSpeedTest(unittest.TestCase):
+    """Synthetic person approach with published speed often null.
+
+    Ideal CAUTION (TTC <= 6 s at 1.2 m/s): d <= 7.2 m. Real data has no
+    person approaching inside 7 m (S04 stops at 7.8 m), so these frames are
+    the only check of the uncertain-velocity distance d_unknown_m.
+    """
+
+    def first_caution_d(self, valid_every, **params):
+        risk = RiskAssessor(RiskParams(**params))
+        for d, f in person_frames(valid_every):
+            if risk.assess(f)["level"] != "NORMAL":
+                return d
+        return None
+
+    def test_default_rule_alerts_before_ideal_point(self):
+        # d_unknown 8 m: CAUTION no later than 0.2 s after the ideal 7.2 m
+        # whatever the published-speed share (0 % / 40 % / 100 %)
+        for valid_every in (0, 2, 5):
+            self.assertGreaterEqual(self.first_caution_d(valid_every), 7.0,
+                                    valid_every)
+        self.assertAlmostEqual(self.first_caution_d(0), 7.84)
+        self.assertAlmostEqual(self.first_caution_d(5), 7.0)
+
+    def test_smaller_d_unknown_misses_null_speed_person(self):
+        # speed never published: only the distance rules remain below
+        # d_unknown -> CAUTION 1.2 s (6 m) / 2.0 s (5 m) after the ideal
+        late = {du: self.first_caution_d(0, d_unknown_m=du)
+                for du in (5.0, 6.0, 7.0, 8.0)}
+        self.assertAlmostEqual(late[8.0], 7.84)
+        self.assertAlmostEqual(late[7.0], 6.88)
+        self.assertAlmostEqual(late[6.0], 5.8)
+        self.assertAlmostEqual(late[5.0], 4.84)
+        # speed published 40 %: the valid TTC frames cover it (6.88 m)
+        for du in (5.0, 6.0):
+            self.assertAlmostEqual(self.first_caution_d(2, d_unknown_m=du),
+                                   6.88)
+
+    def test_one_frame_raise_is_one_frame_earlier(self):
+        d2 = self.first_caution_d(5)
+        d1 = self.first_caution_d(5, raise_frames_caution=1)
+        self.assertAlmostEqual(d1 - d2, 0.12, places=6)
+
+    def test_clear_hold_flicker(self):
+        # person standing at 7.6 m, speed null 1 s in every 2.5 s: the 2 s
+        # hold bridges the 1.5 s valid gaps (one CAUTION episode), the 1 s
+        # hold drops and re-raises every cycle (flicker)
+        changes = {}
+        for hold in (2.0, 1.0):
+            risk = RiskAssessor(RiskParams(clear_hold_s=hold))
+            levels = []
+            for k in range(100):
+                unknown = k % 25 < 10
+                entry = (obj(7.6, state="unknown") if unknown
+                         else obj(7.6, state="stationary", closing=0.0))
+                levels.append(risk.assess(frame(S + k * DT, [entry]))
+                              ["level"])
+            changes[hold] = sum(a != b for a, b in zip(levels, levels[1:]))
+        self.assertEqual(changes[2.0], 1)
+        self.assertGreater(changes[1.0], changes[2.0])
