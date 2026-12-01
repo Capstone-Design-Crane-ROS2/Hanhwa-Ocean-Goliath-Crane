@@ -1,0 +1,108 @@
+# Real recording (캡스톤디자인2_ROSbag_실측_20261119): Livox MID-360
+# /livox/points (one full 360° scan per message, 10 Hz, frame livox_frame,
+# header.stamp = scan start) and RealSense D435i colour ~22 Hz, NOT hardware
+# synchronised. No /clock (never use --clock / use_sim_time), no GT, no crane.
+#
+# NOT self-contained: the launch file must also be given (see
+# tools/run_real_bags.sh, which passes all of them):
+#   bag_topics:="/livox/points /tf_static /camera/camera/color/image_raw"
+#       (/livox/lidar is a livox_ros_driver2 CustomMsg; the package is not
+#       installed, and nothing here reads it)
+#   bag_remaps:="/livox/points:=/point_cloud_A
+#                /camera/camera/color/image_raw:=/rgb"
+#       (lidar_merge_360 subscribes /point_cloud_A and /rgb)
+#   static_tf:="-0.035717 0.021043 2.846782 0.018209 0.24351 -0.023934
+#               0.969432 world camera_link"
+#       The bag has no "world" frame. world is built from the README ground
+#       plane in livox_frame (n = [0.0477204, 0.3635330, 0.9303583],
+#       height = n.p + 2.68387): origin on the ground below the LiDAR,
+#       z = ground normal (up), x = camera forward (LiDAR -Y) projected on the
+#       ground, y = left. That gives world <- livox_frame
+#       t [0, 0, 2.68387], q_xyzw [0.148546, 0.112938, 0.691328, 0.698029].
+#       livox_frame already has a parent in the bag's /tf_static
+#       (camera_link -> camera_color_frame -> camera_color_optical_frame ->
+#       livox_frame), so the published transform is world -> camera_link
+#       (the root of that tree), computed so the chain reproduces the value
+#       above (checked: recomposed t/q equal to 1e-5).
+#
+# Values are for this recording's sensor mount, not for a crane.
+lidar_merge_360:
+  ros__parameters:
+    # One full scan per message, published on arrival whatever the camera
+    # does: with camera_trigger true only 323 of 3,830 scans have a camera
+    # frame within tolerance_ms (2 ms) of the scan stamp.
+    scan_offsets: [0]
+    camera_trigger: false
+    log_skips: false
+
+lidar_roi_node:
+  ros__parameters:
+    # livox_frame (tilted 21.5° down; camera forward = -Y). Forward half
+    # only: drops the mount, buildings and trees behind / beside the sensor
+    # (offline: 48-64 -> 18-21 objects per scan; objects inside the camera
+    # view unchanged within 6 per scenario, S01/S05/S08/S09). z is left
+    # wide because the tilt raises far ground points in livox z (ground at
+    # 20 m forward has livox z ~ +4.9).
+    roi:
+      x_min: -20.0
+      x_max: 20.0
+      y_min: -35.0
+      y_max: -0.5
+      z_min: -5.0
+      z_max: 15.0
+
+# voxel 0.2 m, ground removal, Euclidean 0.6 m, tracker and velocity
+# validity (v0) stay at the code defaults on purpose (velocity null and
+# person separation are another member's work).
+
+lidar_object_node:
+  ros__parameters:
+    crane:
+      # VIRTUAL boundary for exercising distance / TTC / risk levels only:
+      # a vertical plane 2.0 m in front of the point below the sensor
+      # (world x = 2.0), outward = camera forward. There is no crane in the
+      # recording; levels are not collision-risk results. (The simulation
+      # face is also 2.0 m ahead of the sensor.)
+      face_point_x: 2.0
+      face_point_y: 0.0
+      face_normal_x: 1.0
+      face_normal_y: 0.0
+      motion_source: static
+      # Risk scope = the camera's view (the only region people can be
+      # checked in). The plane has no width limit, so structure beside the
+      # sensor outside the camera view became "inside_boundary" -> WARNING
+      # (S07: y -5..-9 m; S01: a static object at world ~(1.0, -2.7) m,
+      # 1.6-3.1 m high, present in all 411 scans). These world boxes
+      # (x0 y0 z0 x1 y1 z1) cover what lies outside the colour camera's
+      # horizontal view: a staircase |y| > 0.8 * (step's far x) per x step
+      # (camera half view +-35.3 deg = 0.708, so 0.8 keeps a margin), plus
+      # the strip behind the sensor. Objects are still detected, tracked and
+      # published; only their boundary status becomes "excluded".
+      # Checked: offline all 9 scenarios, 0 of 16,980 person-like objects in
+      # the camera view excluded (193,490 of 211,637 outside excluded); on
+      # the ROS2 run of 2026-11-30, 2 of 23,306 objects projected inside the
+      # image (at its edge) fall in a box.
+      exclusion_enabled: true
+      exclusion_boxes: [
+        -50.0, -50.0, -5.0, 1.0, -0.8, 15.0,
+        -50.0, 0.8, -5.0, 1.0, 50.0, 15.0,
+        1.0, -50.0, -5.0, 2.0, -1.6, 15.0,
+        1.0, 1.6, -5.0, 2.0, 50.0, 15.0,
+        2.0, -50.0, -5.0, 3.0, -2.4, 15.0,
+        2.0, 2.4, -5.0, 3.0, 50.0, 15.0,
+        3.0, -50.0, -5.0, 4.0, -3.2, 15.0,
+        3.0, 3.2, -5.0, 4.0, 50.0, 15.0,
+        4.0, -50.0, -5.0, 6.0, -4.8, 15.0,
+        4.0, 4.8, -5.0, 6.0, 50.0, 15.0,
+        6.0, -50.0, -5.0, 8.0, -6.4, 15.0,
+        6.0, 6.4, -5.0, 8.0, 50.0, 15.0,
+        8.0, -50.0, -5.0, 12.0, -9.6, 15.0,
+        8.0, 9.6, -5.0, 12.0, 50.0, 15.0,
+        12.0, -50.0, -5.0, 16.0, -12.8, 15.0,
+        12.0, 12.8, -5.0, 16.0, 50.0, 15.0,
+        16.0, -50.0, -5.0, 25.0, -20.0, 15.0,
+        16.0, 20.0, -5.0, 25.0, 50.0, 15.0,
+        25.0, -50.0, -5.0, 50.0, -40.0, 15.0,
+        25.0, 40.0, -5.0, 50.0, 50.0, 15.0,
+        -50.0, -0.8, -5.0, 0.0, 0.8, 15.0]
+# risk_node parameters: config/risk.yaml (unchanged, passed by the launch).

@@ -32,6 +32,7 @@ Run (system python3, ROS_DOMAIN_ID=11):
 """
 
 import json
+import signal
 import time
 from collections import Counter
 from dataclasses import fields
@@ -41,6 +42,7 @@ import rclpy
 from rclpy.executors import ExternalShutdownException
 from rclpy.node import Node
 from rclpy.qos import HistoryPolicy, QoSProfile, ReliabilityPolicy
+from rclpy.signals import SignalHandlerOptions
 from std_msgs.msg import String, UInt8
 from visualization_msgs.msg import MarkerArray
 
@@ -101,6 +103,8 @@ class RiskNode(Node):
 
     # ---- publishing --------------------------------------------------------
     def publish(self, state):
+        if not self.context.ok():
+            return   # shutting down (SIGTERM): nothing can be sent
         self.state_pub.publish(String(data=json.dumps(state)))
         self.level_pub.publish(UInt8(data=int(state["level_code"])))
         if self.marker_pub is not None:
@@ -193,14 +197,29 @@ class RiskNode(Node):
             p50, p95 = np.percentile(self.assess_ms, [50, 95])
             timing = (f"p50={p50:.2f} p95={p95:.2f} "
                       f"max={max(self.assess_ms):.2f} ms")
-        self.get_logger().info(
-            f"Risk stats: counts={dict(self.counts)}, "
-            f"levels={dict(self.levels)}, resets={self.assessor.resets}, "
-            f"fusion_link={dict(self.link.counts)}, assess {timing}")
+        text = (f"Risk stats: counts={dict(self.counts)}, "
+                f"levels={dict(self.levels)}, resets={self.assessor.resets}, "
+                f"fusion_link={dict(self.link.counts)}, assess {timing}")
+        if self.context.ok():
+            self.get_logger().info(text)
+        else:
+            # After SIGTERM the context is gone; the logger's /rosout
+            # publisher would print "context is invalid".
+            print(f"[risk_node] {text}", flush=True)
 
 
 def main():
-    rclpy.init()
+    # SIGINT: Python's KeyboardInterrupt (rclpy's SIGINT handler is not
+    # installed). rclpy's handler shut the context down from the signal
+    # while the executor could still run an /lidar/objects callback, whose
+    # publish then raised "publisher's context is invalid" (standalone
+    # run + Ctrl-C, 2026-11-30); the context now stays valid until the
+    # report below and the explicit shutdown. SIGTERM keeps rclpy's handler
+    # (ExternalShutdownException); publish() is a no-op after it.
+    rclpy.init(signal_handler_options=SignalHandlerOptions.SIGTERM)
+    # Explicit: Python skips its own SIGINT handler when SIGINT starts out
+    # ignored (e.g. "risk_node.py &" in a script), and rclpy's is off.
+    signal.signal(signal.SIGINT, signal.default_int_handler)
     node = RiskNode()
     try:
         rclpy.spin(node)

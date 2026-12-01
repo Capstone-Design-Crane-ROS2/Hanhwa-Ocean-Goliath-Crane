@@ -29,6 +29,11 @@ Usage:
     # camera + fusion:
     #   enable_camera:=true enable_fusion:=true fusion_dir:=<checkout>
     #   camera_python:=$HOME/venv_camera/bin/python bag_delay_s:=15.0
+    # real recording 2026-11-19 (topic remaps, world TF, no /clock):
+    #   tools/run_real_bags.sh passes params_file:=config/system/
+    #   real_20261119.yaml with bag_topics / bag_remaps / static_tf
+    #   (values in that YAML's header). All three default to empty: the
+    #   simulation runs are unchanged.
 
 ROS_DOMAIN_ID: ros_domain_id (default: current ROS_DOMAIN_ID, else 11) is set
 for every started process, including the bag player and RViz2.
@@ -82,6 +87,17 @@ ARGS = [
     ("camera_model", "", "camera model directory (empty = node default)"),
     ("bag_path", "", "bag directory to play (empty = play it yourself)"),
     ("bag_rate", "1.0", "ros2 bag play --rate"),
+    ("bag_play_args", "", "extra space separated ros2 bag play options, "
+     "e.g. '--wait-for-all-acked 2000' (real data: the player exited before "
+     "its last 1-2 scans were delivered); empty = none"),
+    ("bag_topics", "", "space separated topics to play (ros2 bag play "
+     "--topics); empty = all"),
+    ("bag_remaps", "", "space separated from:=to topic remaps for the bag "
+     "player (ros2 bag play --remap), e.g. real data "
+     "'/livox/points:=/point_cloud_A'; empty = none"),
+    ("static_tf", "", "extra static transforms, ';' separated, each "
+     "'x y z qx qy qz qw parent child' (tf2_ros static_transform_publisher), "
+     "e.g. the real data world -> camera_link; empty = none"),
     ("bag_delay_s", "4.0", "seconds to wait before playback"),
     ("exit_on_bag_end", "false", "shut everything down after playback"),
     ("rviz", "false", "start RViz2"),
@@ -133,6 +149,24 @@ def _setup(context):
 
     actions = [LogInfo(msg=f"repo={repo} params={params or '(defaults)'} "
                            f"ROS_DOMAIN_ID={env['ROS_DOMAIN_ID']}")]
+    for index, item in enumerate(
+            t for t in get("static_tf").split(";") if t.strip()):
+        fields = item.split()
+        if len(fields) != 9:
+            raise ValueError(f"static_tf item {item!r} needs "
+                             f"'x y z qx qy qz qw parent child'")
+        for value in fields[:7]:
+            float(value)   # raises on a typo instead of a silent identity
+        names = ("--x", "--y", "--z", "--qx", "--qy", "--qz", "--qw")
+        # The executable itself, not "ros2 run": the ros2 run wrapper did
+        # not stop on SIGINT (escalated to SIGTERM after 10 s).
+        from ament_index_python.packages import get_package_prefix
+        cmd = [os.path.join(get_package_prefix("tf2_ros"), "lib", "tf2_ros",
+                            "static_transform_publisher")]
+        for name, value in zip(names, fields[:7]):
+            cmd += [name, value]
+        cmd += ["--frame-id", fields[7], "--child-frame-id", fields[8]]
+        actions.append(process(f"static_tf_{index}", cmd))
     wanted = [n.strip() for n in get("lidar_nodes").split(",") if n.strip()]
     known = {key for key, *_ in LIDAR_NODES}
     unknown = set(wanted) - known
@@ -188,8 +222,18 @@ def _setup(context):
         bag = os.path.abspath(os.path.expanduser(bag))
         if not os.path.exists(bag):
             raise FileNotFoundError(f"bag_path not found: {bag}")
-        play = process("bag_play", ["ros2", "bag", "play", bag,
-                                    "--rate", get("bag_rate")])
+        cmd = ["ros2", "bag", "play", bag, "--rate", get("bag_rate")]
+        cmd += get("bag_play_args").split()
+        topics = get("bag_topics").split()
+        if topics:
+            cmd += ["--topics"] + topics
+        remaps = get("bag_remaps").split()
+        for item in remaps:
+            if ":=" not in item:
+                raise ValueError(f"bag_remaps item {item!r} needs :=")
+        if remaps:
+            cmd += ["--remap"] + remaps
+        play = process("bag_play", cmd)
         actions.append(TimerAction(period=float(get("bag_delay_s")),
                                    actions=[play]))
         if _bool(get, "exit_on_bag_end"):

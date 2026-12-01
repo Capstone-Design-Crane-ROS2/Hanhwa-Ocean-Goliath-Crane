@@ -1,0 +1,10 @@
+S10_tf.eval.json: 914 fields, differing (non-timing) 0
+S09_tf.eval.json: 718 fields, differing (non-timing) 0
+S7_static.eval.json: 1826 fields, differing (non-timing) 7
+    confusion_gt_x_raw.NORMAL->NORMAL 450 -> 419
+    distance_error_m.mae 0.238 -> 0.231
+    distance_error_m.max_abs 2.022 -> 2.01
+    distance_error_m.mean 0.235 -> 0.229
+    distance_error_m.n 1527 -> 1415
+    distance_error_m.p95_abs 1.9 -> 1.853
+    frames 450 -> 419
