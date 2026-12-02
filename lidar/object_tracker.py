@@ -58,6 +58,27 @@ class TrackerParams:
     max_coast_s: float = 1.5       # confirmed track kept without detection
     tentative_coast_s: float = 0.2
     max_gap_s: float = 2.0         # larger stamp gap resets all tracks
+    # Merge-aware coasting (needs boxes in update()): a confirmed track that
+    # gets no detection while its predicted center lies inside the box
+    # (+ margin) of a detection matched to another confirmed track is
+    # hidden in that cluster (e.g. two people merged), not lost. It follows
+    # that host and is kept up to merge_coast_s from its own last
+    # detection, so it gets its ID back when the cluster splits. Without a
+    # host (plain occlusion) the max_coast_s rule applies. 0 = off.
+    merge_coast_s: float = 4.0
+    merge_margin_m: float = 0.3
+    # When a hidden track is measured again, its velocity is set back to its
+    # own velocity from just before it was hidden (not the host's, which it
+    # followed while hidden) with velocity uncertainty init_vel_std, so it
+    # is re-estimated from its own measurements (False: keep the host's).
+    merge_return_restore_velocity: bool = True
+    # Optional (0 = off): a matched detection whose longer box side changed
+    # by ds <= size_change_noise_max_m since the track's previous box gets
+    # (ds / 2)^2 extra horizontal measurement variance in that update (the
+    # centre may have moved by up to ds / 2 because of the shape change).
+    # Needs boxes in update(). Pairs with MotionParams.size_change_noise_
+    # max_m (same value), which then does not hold the velocity for it.
+    size_change_noise_max_m: float = 0.0
 
     def __post_init__(self):
         positive = ("accel_std", "meas_std_xy", "meas_std_z",
@@ -67,7 +88,8 @@ class TrackerParams:
             value = getattr(self, name)
             if not np.isfinite(value) or value <= 0:
                 raise ValueError(f"{name} must be finite and > 0")
-        for name in ("max_coast_s", "tentative_coast_s"):
+        for name in ("max_coast_s", "tentative_coast_s", "merge_coast_s",
+                     "merge_margin_m", "size_change_noise_max_m"):
             value = getattr(self, name)
             if not np.isfinite(value) or value < 0:
                 raise ValueError(f"{name} must be finite and >= 0")
@@ -161,12 +183,23 @@ class ObjectTracker:
         self.resets = 0
         # Track of each detection of the last update (None: none).
         self.last_tracks: List[Optional[Track]] = []
+        # Hidden (merged) tracks: track id -> (host track id, offset xyz).
+        self.merged: Dict[int, tuple] = {}
+        self.merge_events = 0
+        # Tracks measured again this update after being hidden.
+        self.returned = set()
+        self._pre_merge_velocity: Dict[int, np.ndarray] = {}
+        self._last_side: Dict[int, np.ndarray] = {}
 
     def reset(self):
         """Drops all tracks. IDs keep counting up, so none is reused."""
         if self.tracks:
             self.resets += 1
         self.tracks = {}
+        self.merged = {}
+        self.returned = set()
+        self._pre_merge_velocity = {}
+        self._last_side = {}
         self.last_stamp_ns = None
 
     @property
@@ -180,13 +213,15 @@ class ObjectTracker:
         return [t for t in self.tracks.values()
                 if t.confirmed and t.last_update_ns != self.last_stamp_ns]
 
-    def update(self, stamp_ns, positions, reference_frame=""):
+    def update(self, stamp_ns, positions, reference_frame="", boxes=None):
         """Processes one frame.
 
         Args:
             stamp_ns: Frame stamp in nanoseconds (sensor time).
             positions: (N, 3) object positions in the reference frame.
             reference_frame: Frame of the positions; a change resets.
+            boxes: optional N (bbox_min, bbox_max) pairs in the same frame;
+                enables merge-aware coasting (TrackerParams.merge_coast_s).
 
         Returns:
             List of N entries: the confirmed track ID of each object, or
@@ -214,22 +249,60 @@ class ObjectTracker:
         result: List[Optional[int]] = [None] * len(positions)
         assigned: List[Optional[Track]] = [None] * len(positions)
         matched_tracks = set()
+        with_boxes = boxes is not None and len(boxes) == len(positions)
+        self.returned = set()
         for t_index, d_index in pairs:
             track = track_list[t_index]
             assigned[d_index] = track
-            track.update(positions[d_index], R, stamp_ns,
+            R_update = R
+            if with_boxes:
+                lo, hi = boxes[d_index]
+                side = (np.asarray(hi, np.float64)
+                        - np.asarray(lo, np.float64))[:2]
+                previous = self._last_side.get(track.id)
+                limit = self.params.size_change_noise_max_m
+                if limit > 0 and previous is not None:
+                    change = float(np.max(np.abs(side - previous)))
+                    if change <= limit:
+                        extra = (change / 2.0) ** 2
+                        R_update = R + np.diag([extra, extra, 0.0])
+                self._last_side[track.id] = side
+            if track.id in self.merged:
+                self.returned.add(track.id)
+                velocity = self._pre_merge_velocity.pop(track.id, None)
+                if (self.params.merge_return_restore_velocity
+                        and velocity is not None):
+                    track.x[3:] = velocity
+                    track.P[3:, :3] = 0.0
+                    track.P[:3, 3:] = 0.0
+                    track.P[3:, 3:] = (np.eye(3)
+                                       * self.params.init_vel_std ** 2)
+            track.update(positions[d_index], R_update, stamp_ns,
                          self.params.min_hits)
             matched_tracks.add(track.id)
+            self.merged.pop(track.id, None)
             if track.confirmed:
                 result[d_index] = track.id
 
+        merge_on = (self.params.merge_coast_s > 0 and boxes is not None
+                    and len(boxes) == len(positions))
+        hosts = {d: track_list[t] for t, d in pairs
+                 if track_list[t].confirmed} if merge_on else {}
         for track in track_list:
             if track.id in matched_tracks:
                 continue
+            missing_s = (stamp_ns - track.last_update_ns) * 1e-9
+            if (track.confirmed and hosts
+                    and missing_s <= self.params.merge_coast_s
+                    and self._follow_host(track, hosts, boxes)):
+                continue
+            self.merged.pop(track.id, None)
             limit = (self.params.max_coast_s if track.confirmed
                      else self.params.tentative_coast_s)
-            if (stamp_ns - track.last_update_ns) * 1e-9 > limit:
+            if missing_s > limit:
                 del self.tracks[track.id]
+                self._pre_merge_velocity.pop(track.id, None)
+                self._last_side.pop(track.id, None)
 
         matched_detections = {d for _, d in pairs}
         for d_index in range(len(positions)):
@@ -238,12 +311,47 @@ class ObjectTracker:
             track = Track(self.next_id, positions[d_index], stamp_ns,
                           self.params)
             self.tracks[track.id] = track
+            if with_boxes:
+                lo, hi = boxes[d_index]
+                self._last_side[track.id] = (np.asarray(hi, np.float64)
+                                             - np.asarray(lo, np.float64))[:2]
             self.next_id += 1
             assigned[d_index] = track
             if track.confirmed:
                 result[d_index] = track.id
         self.last_tracks = assigned
         return result
+
+    def _follow_host(self, track, hosts, boxes):
+        """Keeps an undetected track inside a host cluster; True if hidden.
+
+        hosts: detection index -> confirmed track matched to it this frame.
+        A track already hidden stays with the same host. While hidden it
+        moves with the host (frozen offset, host velocity, host position
+        covariance + offset uncertainty), so its gate does not grow.
+        """
+        previous = self.merged.get(track.id)
+        margin = self.params.merge_margin_m
+        p = track.x[:3]
+        for d_index, host in hosts.items():
+            if host.id == track.id or (previous is not None
+                                       and host.id != previous[0]):
+                continue
+            lo, hi = boxes[d_index]
+            if not (lo[0] - margin <= p[0] <= hi[0] + margin
+                    and lo[1] - margin <= p[1] <= hi[1] + margin):
+                continue
+            if previous is None:
+                self._pre_merge_velocity[track.id] = track.x[3:].copy()
+                self.merged[track.id] = (host.id, p - host.x[:3])
+                self.merge_events += 1
+            offset = self.merged[track.id][1]
+            track.x[:3] = host.x[:3] + offset
+            track.x[3:] = host.x[3:]
+            track.P = host.P.copy()
+            track.P[:3, :3] += np.eye(3) * self.params.meas_std_xy ** 2
+            return True
+        return False
 
     def _associate(self, tracks, positions, R):
         """(track index, detection index) pairs inside the gates."""

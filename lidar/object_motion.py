@@ -115,6 +115,16 @@ class MotionParams:
     transient_window_s: float = 0.0
     transient_mismatch: float = 0.4
     transient_min_samples: int = 4
+    # Optional (0 = off): a footprint jump whose longer-edge change is
+    #   <= size_change_noise_max_m does not start the anomaly hold (no
+    #   "shape_jump"); the tracker takes the possible centre shift as extra
+    #   measurement noise instead (TrackerParams.size_change_noise_max_m,
+    #   same value). Larger jumps (real split / merge) still hold.
+    size_change_noise_max_m: float = 0.0
+    # The first measurement of a track coming back from merge-aware
+    #   coasting (tracker.returned) is not compared with its size from
+    #   before it was hidden.
+    reset_size_on_merge_return: bool = True
 
     def __post_init__(self):
         for name in ("min_track_age_s", "max_speed_std", "stationary_speed",
@@ -122,7 +132,7 @@ class MotionParams:
                      "point_jump_ratio", "anomaly_hold_s",
                      "shape_change_ratio", "shape_change_min_m", "window_s",
                      "max_window_mismatch", "transient_window_s",
-                     "transient_mismatch"):
+                     "transient_mismatch", "size_change_noise_max_m"):
             value = getattr(self, name)
             if not np.isfinite(value) or value < 0:
                 raise ValueError(f"{name} must be finite and >= 0")
@@ -273,6 +283,7 @@ class MotionEstimator:
             list of ObjectMotion, one per object.
         """
         stamp_ns = int(stamp_ns)
+        self._returned = getattr(tracker, "returned", set())
         if (self._tracker_resets != tracker.resets
                 or (self._last_stamp_ns is not None
                     and stamp_ns < self._last_stamp_ns)):
@@ -321,6 +332,10 @@ class MotionEstimator:
         if history.last_stamp_ns == stamp_ns:
             return
         history.last_stamp_ns = stamp_ns
+        if (p.reset_size_on_merge_return
+                and track_id in getattr(self, "_returned", ())):
+            history.size_xy = None
+            history.point_count = None
         size = np.asarray(obj.size, dtype=np.float64)[:2]
         count = int(obj.point_count)
         if history.size_xy is not None:
@@ -333,7 +348,9 @@ class MotionEstimator:
                 p.point_jump_ratio * max(count, history.point_count),
                 p.point_jump_min,
             )
-            if size_jump or point_jump:
+            small = (p.size_change_noise_max_m > 0
+                     and float(np.max(change)) <= p.size_change_noise_max_m)
+            if (size_jump or point_jump) and not small:
                 history.anomaly_until_ns = stamp_ns + int(
                     p.anomaly_hold_s * 1e9
                 )

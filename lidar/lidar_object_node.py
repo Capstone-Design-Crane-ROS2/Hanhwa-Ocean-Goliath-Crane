@@ -54,7 +54,11 @@ from cluster_extractor import (
     ClusterParams,
     EuclideanClusterExtractor,
     FragmentMergeParams,
+    PersonSplitParams,
+    VerticalRejoinParams,
     merge_elevated_fragments,
+    rejoin_vertical_fragments,
+    split_merged_people,
 )
 from lidar_voxel_node import cloud_to_xyz
 from object_estimator import (
@@ -97,10 +101,14 @@ DEFAULT_CROP_MAX_HEIGHT = 10.0
 TRACKER_PARAMS = (
     "accel_std", "meas_std_xy", "meas_std_z", "init_vel_std", "gate_chi2",
     "max_gate_distance", "min_hits", "max_coast_s", "tentative_coast_s",
-    "max_gap_s",
+    "max_gap_s", "merge_coast_s", "merge_margin_m",
 )
 
-MOTION_PARAMS = tuple(MotionParams.__dataclass_fields__)
+# Set from the velocity.* parameters below (one switch drives the tracker
+# and the motion estimator together), not declared as motion.* themselves.
+VELOCITY_DERIVED = ("size_change_noise_max_m", "reset_size_on_merge_return")
+MOTION_PARAMS = tuple(name for name in MotionParams.__dataclass_fields__
+                      if name not in VELOCITY_DERIVED)
 TTC_PARAMS = tuple(TtcParams.__dataclass_fields__)
 MOTION_INT_PARAMS = ("min_hits", "point_jump_min", "transient_min_samples")
 MOTION_BOOL_PARAMS = ("shape_change_trend",)
@@ -185,6 +193,11 @@ class LidarObjectNode(Node):
         # Optional elevated-fragment merge (roofs / booms above a vehicle),
         # off by default; see cluster_extractor.FragmentMergeParams.
         self.declare_parameter("cluster.merge_elevated_fragments", False)
+        # Person-shaped corrections after clustering (on by default): rejoin
+        # a body split vertically, split a cluster of adjacent people. See
+        # cluster_extractor.VerticalRejoinParams / PersonSplitParams.
+        self.declare_parameter("cluster.rejoin_vertical_fragments", True)
+        self.declare_parameter("cluster.split_merged_people", True)
         self.declare_parameter("cluster.fragment_min_elevation_m",
                                FragmentMergeParams.min_elevation_m)
         self.declare_parameter("crop.min_height", DEFAULT_CROP_MIN_HEIGHT)
@@ -196,6 +209,17 @@ class LidarObjectNode(Node):
                 f"tracker.{name}", getattr(TrackerParams, name)
             )
         self.declare_parameter("motion.enabled", True)
+        # Velocity options (independent switches):
+        #   restore_on_merge_return (default on): a track coming back from
+        #     merge-aware coasting gets its own pre-merge velocity back
+        #     (re-estimated, not the host's) and its size is not compared
+        #     with the pre-merge size.
+        #   size_change_noise (default off): a box size change <= max_m is
+        #     taken as extra measurement noise instead of a 1 s shape_jump
+        #     velocity hold.
+        self.declare_parameter("velocity.restore_on_merge_return", True)
+        self.declare_parameter("velocity.size_change_noise", False)
+        self.declare_parameter("velocity.size_change_noise_max_m", 1.0)
         # "v0" (default): current validity rules. "v4": optional candidate
         # (footprint trend + transient hold), see object_motion.py.
         self.declare_parameter("motion.validity_preset", "v0")
@@ -235,9 +259,14 @@ class LidarObjectNode(Node):
 
         # RELIABLE: large PointCloud2 samples are lost over DDS with
         # BEST_EFFORT. Upstream ground publisher is RELIABLE.
+        # Depth 20: this node takes ~13 ms per scan (upstream stages 1-2 ms),
+        # so a burst of scans queues here first. The real S08 bag starts with
+        # 10 scans recorded within 12 ms (up to 7 waiting at once); depth 5
+        # overwrote 2 of them. A burst drains at ~13 ms/scan, so the extra
+        # depth only adds delay during a burst, not in steady 10 Hz input.
         sub_qos = QoSProfile(
             history=HistoryPolicy.KEEP_LAST,
-            depth=5,
+            depth=20,
             reliability=ReliabilityPolicy.RELIABLE,
         )
         pub_qos = QoSProfile(
@@ -264,6 +293,8 @@ class LidarObjectNode(Node):
         self.failed = 0
         self.no_tf_frames = 0
         self.fragment_merges = 0
+        self.vertical_rejoins = 0
+        self.person_splits = 0
         self.total_objects = 0
         self.total_rejected = 0
         self.cluster_ms = []
@@ -296,6 +327,13 @@ class LidarObjectNode(Node):
         if crop_min >= crop_max:
             raise ValueError("crop.min_height must be < crop.max_height")
 
+        restore_on_return = bool(value("velocity.restore_on_merge_return"))
+        size_noise_max = float(value("velocity.size_change_noise_max_m"))
+        if not np.isfinite(size_noise_max) or size_noise_max <= 0:
+            raise ValueError("velocity.size_change_noise_max_m must be > 0")
+        if not bool(value("velocity.size_change_noise")):
+            size_noise_max = 0.0
+
         return {
             "cluster": ClusterParams(
                 tolerance=float(value("cluster.tolerance")),
@@ -313,6 +351,13 @@ class LidarObjectNode(Node):
                     value("cluster.fragment_min_elevation_m")),
                 ground_z=self.ground_z,
             ) if bool(value("cluster.merge_elevated_fragments")) else None),
+            "vertical_rejoin": (
+                VerticalRejoinParams(ground_z=self.ground_z)
+                if bool(value("cluster.rejoin_vertical_fragments"))
+                else None),
+            "person_split": (
+                PersonSplitParams(ground_z=self.ground_z)
+                if bool(value("cluster.split_merged_people")) else None),
             "show_labels": bool(value("marker.show_labels")),
             "tracking": bool(value("tracker.enabled")),
             "tracker": TrackerParams(**{
@@ -320,7 +365,8 @@ class LidarObjectNode(Node):
                     value(f"tracker.{name}")
                 )
                 for name in TRACKER_PARAMS
-            }),
+            }, merge_return_restore_velocity=restore_on_return,
+                size_change_noise_max_m=size_noise_max),
             "motion_enabled": bool(value("motion.enabled")),
             "motion": validity_preset(
                 str(value("motion.validity_preset")),
@@ -330,7 +376,8 @@ class LidarObjectNode(Node):
                         value(f"motion.{name}")
                     )
                     for name in MOTION_PARAMS
-                }),
+                }, size_change_noise_max_m=size_noise_max,
+                    reset_size_on_merge_return=restore_on_return),
             ),
             "validity_preset": str(value("motion.validity_preset")),
             "ttc": TtcParams(**{
@@ -388,6 +435,8 @@ class LidarObjectNode(Node):
         self.estimator_params = settings["estimate"]
         self.crop = settings["crop"]
         self.fragment_merge = settings["fragment_merge"]
+        self.vertical_rejoin = settings["vertical_rejoin"]
+        self.person_split = settings["person_split"]
         self.show_labels = settings["show_labels"]
         if not settings["tracking"]:
             self.tracker = None
@@ -434,6 +483,8 @@ class LidarObjectNode(Node):
             f"tolerance={cluster.tolerance}m "
             f"fragment_merge="
             f"{'off' if self.fragment_merge is None else self.fragment_merge.min_elevation_m} "
+            f"vertical_rejoin={'off' if self.vertical_rejoin is None else 'on'} "
+            f"person_split={'off' if self.person_split is None else 'on'} "
             f"points=[{cluster.min_points}, {cluster.max_points}] "
             f"crop={self.crop}m center={estimate.center_method} "
             f"max_footprint={estimate.max_footprint}m "
@@ -470,6 +521,10 @@ class LidarObjectNode(Node):
         return (
             f"on(min_hits={params.min_hits} "
             f"max_coast={params.max_coast_s}s "
+            f"merge_coast={params.merge_coast_s}s "
+            f"restore_on_merge_return={params.merge_return_restore_velocity} "
+            f"size_change_noise="
+            f"{params.size_change_noise_max_m or 'off'} "
             f"gate={params.max_gate_distance}m)"
         )
 
@@ -578,6 +633,17 @@ class LidarObjectNode(Node):
             groups, merged = merge_elevated_fragments(
                 groups, pose.to_reference(points), self.fragment_merge)
             self.fragment_merges += merged
+        if gravity_aligned and (self.vertical_rejoin is not None
+                                or self.person_split is not None):
+            world = pose.to_reference(points)
+            if self.vertical_rejoin is not None:
+                groups, rejoined = rejoin_vertical_fragments(
+                    groups, world, self.vertical_rejoin)
+                self.vertical_rejoins += rejoined
+            if self.person_split is not None:
+                groups, split = split_merged_people(
+                    groups, world, self.person_split)
+                self.person_splits += split
         middle = time.perf_counter()
         objects, rejected = estimate_objects(
             points, groups, pose, self.estimator_params,
@@ -606,6 +672,7 @@ class LidarObjectNode(Node):
                 frame.stamp_ns,
                 [obj.center_reference for obj in objects],
                 frame.reference_frame,
+                boxes=[(obj.bbox_min, obj.bbox_max) for obj in objects],
             )
             self.track_ms.append((time.perf_counter() - start) * 1e3)
 
@@ -788,6 +855,10 @@ class LidarObjectNode(Node):
             f"objects_per_frame={mean:.1f}, "
             f"rejected={self.total_rejected}, "
             f"fragment_merges={self.fragment_merges}, "
+            f"vertical_rejoins={self.vertical_rejoins}, "
+            f"person_splits={self.person_splits}, "
+            f"track_merge_events="
+            f"{getattr(self.tracker, 'merge_events', 0)}, "
             f"cluster {self._timing(self.cluster_ms)}, "
             f"estimate {self._timing(self.estimate_ms)}, "
             f"track {self._timing(self.track_ms)}, "

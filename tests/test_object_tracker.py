@@ -255,5 +255,97 @@ class StateAccessTest(unittest.TestCase):
         self.assertGreater(tracker.tracks[0].nis, small)
 
 
+def box(center, half=0.3):
+    c = np.asarray(center, dtype=float)
+    return (c - [half, half, 1.0], c + [half, half, 1.0])
+
+
+def run_boxes(tracker, frames, start_k=0):
+    """frames: list of [(center, half_size), ...]; returns per-frame IDs."""
+    out = []
+    for k, objs in enumerate(frames, start=start_k):
+        pos = [c for c, _ in objs]
+        out.append(tracker.update(k * PERIOD_NS, pos, "world",
+                                  boxes=[box(c, h) for c, h in objs]))
+    return out
+
+
+class MergeAwareCoastTest(unittest.TestCase):
+    """Two people merge into one cluster for 3 s (> max_coast_s 1.5 s)."""
+
+    A, B = [5.0, 0.0, 1.0], [5.0, 0.6, 1.0]
+    MERGED = ([5.0, 0.3, 1.0], 0.65)      # one wide cluster around both
+
+    def scenario(self, params, merge_frames=36, with_boxes=True):
+        tracker = ObjectTracker(params)
+        apart = [[(self.A, 0.3), (self.B, 0.3)]] * 10
+        merged = [[self.MERGED]] * merge_frames
+        frames = apart + merged + apart
+        if with_boxes:
+            ids = run_boxes(tracker, frames)
+        else:
+            ids = run(tracker, [[c for c, _ in f] for f in frames])
+        return tracker, ids
+
+    def test_hidden_track_gets_its_id_back(self):
+        tracker, ids = self.scenario(TrackerParams())
+        before, after = sorted(ids[9]), sorted(ids[-1])
+        self.assertEqual(before, [0, 1])
+        self.assertEqual(after, [0, 1])
+        self.assertGreaterEqual(tracker.merge_events, 1)
+
+    def test_without_boxes_is_v0(self):
+        _, ids = self.scenario(TrackerParams(), with_boxes=False)
+        self.assertEqual(sorted(ids[9]), [0, 1])
+        self.assertNotEqual(sorted(i for i in ids[-1] if i is not None),
+                            [0, 1])
+
+    def test_disabled_with_zero(self):
+        _, ids = self.scenario(TrackerParams(merge_coast_s=0.0))
+        self.assertNotEqual(sorted(i for i in ids[-1] if i is not None),
+                            [0, 1])
+
+    def test_hidden_longer_than_merge_coast_is_dropped(self):
+        tracker, ids = self.scenario(TrackerParams(merge_coast_s=2.0),
+                                     merge_frames=36)
+        self.assertNotEqual(sorted(i for i in ids[-1] if i is not None),
+                            [0, 1])
+
+    def test_plain_occlusion_keeps_max_coast(self):
+        # Nothing detected where the track was: no host, deleted after
+        # max_coast_s even though boxes are given.
+        tracker = ObjectTracker(TrackerParams(max_coast_s=0.5))
+        run_boxes(tracker, [[(self.A, 0.3), ([9.0, 5.0, 1.0], 0.3)]] * 5)
+        tracker.update(5 * PERIOD_NS + int(0.6 * NS), [[9.0, 5.0, 1.0]],
+                       "world", boxes=[box([9.0, 5.0, 1.0])])
+        self.assertNotIn(0, tracker.tracks)
+        self.assertIn(1, tracker.tracks)
+
+    def test_hidden_track_moves_with_host(self):
+        tracker = ObjectTracker()
+        apart = [[(self.A, 0.3), (self.B, 0.3)]] * 10
+        run_boxes(tracker, apart)
+        hidden = None
+        for k in range(10, 30):
+            dx = 0.05 * (k - 10)
+            c = [5.0 + dx, 0.3, 1.0]
+            tracker.update(k * PERIOD_NS, [c], "world",
+                           boxes=[box(c, 0.65)])
+            hidden = [t for t in tracker.tracks.values()
+                      if t.last_update_ns != k * PERIOD_NS]
+        self.assertEqual(len(hidden), 1)
+        self.assertIn(hidden[0].id, tracker.merged)
+        host_id = tracker.merged[hidden[0].id][0]
+        host = tracker.tracks[host_id]
+        np.testing.assert_allclose(hidden[0].velocity, host.velocity)
+        self.assertLess(abs(hidden[0].x[0] - host.x[0]), 0.5)
+
+    def test_rejects_negative_merge_params(self):
+        with self.assertRaises(ValueError):
+            TrackerParams(merge_coast_s=-1.0)
+        with self.assertRaises(ValueError):
+            TrackerParams(merge_margin_m=float("nan"))
+
+
 if __name__ == "__main__":
     unittest.main()
