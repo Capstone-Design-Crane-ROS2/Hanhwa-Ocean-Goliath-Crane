@@ -8,8 +8,9 @@ Shared by fusion_overlay_node.py (live) and tools/render_overlay.py
     lidar_only   orange box (projected 3D extent of the points),
                  "UNKNOWN | front X.X m"; listed in the side panel when out
                  of the camera view
-"front" = outward distance of the object's nearest point from the crane
-front plane (site geometry from config/fusion/zone.yaml, not GT).
+"front" = the object's front_distance_m from the fusion node: outward
+distance of its nearest point from the crane front plane of that frame
+(fusion/crane_site.py, not GT).
 """
 
 import cv2
@@ -23,11 +24,8 @@ COLORS = {
 FONT = cv2.FONT_HERSHEY_SIMPLEX
 
 
-def front_distance(obj, crane_front_x, outward_sign=1.0):
-    p = obj.get("nearest_point_world")
-    if p is None:
-        return None
-    return outward_sign * (p[0] - crane_front_x)
+def front_distance(obj):
+    return obj.get("front_distance_m")
 
 
 def _box_corners(center, size):
@@ -62,15 +60,14 @@ def _label(img, text, x, y, color, scale, placed=None):
                 cv2.LINE_AA)
 
 
-def draw_frame(image_bgr, objects, camera=None, crane_front_x=None,
-               outward_sign=1.0, header=None, scale=1.0):
+def draw_frame(image_bgr, objects, camera=None, header=None, scale=1.0):
     """Return a copy of image_bgr with the objects drawn.
 
     Args:
         image_bgr: (H, W, 3) uint8 at the camera resolution.
         objects: fusion-objects-v1 object dicts.
-        camera: projection.Camera, needed to draw lidar_only objects.
-        crane_front_x: world x of the crane front (labels show distance).
+        camera: projection.Camera at the image stamp, needed to draw
+            lidar_only objects. Labels show front_distance_m.
         header: optional list of text lines for the top-left banner.
         scale: output scale (e.g. 0.5 for 960x540); drawing happens after
             resizing so lines stay readable.
@@ -90,8 +87,7 @@ def draw_frame(image_bgr, objects, camera=None, crane_front_x=None,
     for obj in objects:
         src = obj["source"]
         color = COLORS.get(src, (255, 255, 255))
-        dist = front_distance(obj, crane_front_x, outward_sign) \
-            if crane_front_x is not None else None
+        dist = front_distance(obj)
         dist_txt = f"front {dist:.1f} m" if dist is not None else ""
         if src == "lidar_only":
             text = f"UNKNOWN | {dist_txt}"

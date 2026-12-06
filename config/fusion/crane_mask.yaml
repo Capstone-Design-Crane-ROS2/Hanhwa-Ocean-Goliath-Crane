@@ -1,3 +1,13 @@
+# 1ST DATASET VALUES, STANDALONE DEFAULT ONLY (2026-12-06, release/v1.0).
+# With system_params_file the fusion node does not read this file: it uses
+# the params file's lidar_object_node.crane.exclusion_boxes with the LiDAR /
+# risk rule (object box centre inside a box), moved with the crane
+# (fusion/crane_site.py). The boxes below and the 50 % point rule apply only
+# without a params file (standalone node, offline tools without
+# --system-params). In the 1st dataset the clusters they cover lie inside
+# dataset_20261009.yaml exclusion boxes 1 (crane structure) and 2
+# (front_left).
+#
 # Crane self-structure mask (fusion-crane-mask-v1), world frame, metres.
 #
 # LiDAR-only objects whose points lie mostly inside one of these boxes are the

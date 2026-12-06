@@ -53,6 +53,26 @@ def config():
 
 class FuseFrameTest(unittest.TestCase):
 
+    def test_front_distance(self):
+        from dataclasses import replace
+        from crane_boundary import PlaneBoundary
+        p1 = person(10.0, 0.0)
+        p2 = person(20.0, 5.0)
+        dets = [Detection(0, "person", 0.9, box_of(p1)),
+                Detection(0, "person", 0.8, (100.0, 100.0, 150.0, 200.0))]
+        cfg = replace(config(), front=PlaneBoundary((2.0, 0.0), (1.0, 0.0)))
+        result = fuse_frame([p1, p2], [7, 8], dets, CAMERA, IDENTITY, cfg)
+        front = {o.source: o.front_distance for o in result.objects}
+        self.assertAlmostEqual(front["fused"], 8.0)
+        self.assertAlmostEqual(front["lidar_only"], 18.0)
+        self.assertIsNone(front["camera_only"])
+        result = fuse_frame([p1, p2], [7, 8], dets, CAMERA, IDENTITY,
+                            config())
+        self.assertTrue(all(o.front_distance is None
+                            for o in result.objects))
+        self.assertIsNone(object_to_dict(result.objects[0])
+                          ["front_distance_m"])
+
     def test_fused_camera_only_lidar_only(self):
         p1 = person(10.0, 0.0)
         p2 = person(20.0, 5.0)       # LiDAR only, in zone, in view

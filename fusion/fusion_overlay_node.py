@@ -6,6 +6,8 @@ Inputs:  /rgb, /fusion/objects, /camera_info, TF world -> camera_A at each
 Output:  /fusion/overlay  sensor_msgs/Image bgr8, scaled (default 0.5 ->
          960x540), header = the /rgb header
 Optional: save_dir -> one JPEG per drawn frame (for the demo video).
+Labels show each object's front_distance_m from the fusion node (no crane
+geometry here).
 
 The latest images are kept by stamp (max 40); a fusion frame is drawn when
 its camera image is available. This node is for display only; it is not part
@@ -36,7 +38,6 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "fusion"))
 sys.path.insert(0, str(ROOT / "lidar"))
 
-from background import load_crane_front  # noqa: E402
 from overlay import draw_frame  # noqa: E402
 from projection import Camera  # noqa: E402
 from tf_lookup import lookup_at, pose_parts  # noqa: E402
@@ -68,7 +69,6 @@ class FusionOverlayNode(Node):
         self.save_dir = self.declare_parameter("save_dir", "").value
         if self.save_dir:
             Path(self.save_dir).mkdir(parents=True, exist_ok=True)
-        self.front_x, self.outward = load_crane_front()
         self.tf_max_age = float(
             self.declare_parameter("tf_max_latest_age_s", 0.1).value)
         self.images = OrderedDict()
@@ -132,7 +132,6 @@ class FusionOverlayNode(Node):
         bgr = img[:, :, ::-1] if img_msg.encoding == "rgb8" else img
         vis = draw_frame(np.ascontiguousarray(bgr), frame["objects"],
                          self.get_camera(frame["camera_stamp_ns"]),
-                         self.front_x, self.outward,
                          header_lines(frame), self.scale)
         out = Image()
         out.header = img_msg.header

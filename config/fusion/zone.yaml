@@ -1,3 +1,12 @@
+# 1ST DATASET VALUES, STANDALONE DEFAULT ONLY (2026-12-06, release/v1.0).
+# With system_params_file (the launch passes its params_file) the fusion node
+# takes the crane front and the crane mask from that file's
+# lidar_object_node.crane values and uses this file only for the zone SIZE
+# (definition_eval: out 0..55 m, lateral -15..15 m from the front), placed
+# at that front and moved with the crane (fusion/crane_site.py). The world
+# rectangle and crane_front below are used only without a params file
+# (standalone node, offline tools without --system-params).
+#
 # Monitoring zone for reporting UNKNOWN (LiDAR-only) objects (fusion-zone-v1).
 #
 # TEMPORARY (2026-11-08). To be aligned with the danger zone of the risk

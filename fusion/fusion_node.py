@@ -9,7 +9,7 @@ Inputs
     /camera_info, TF world -> camera_A and world -> OS1_A (/tf_static or
                             /tf), looked up per frame: camera_A at the
                             camera stamp (projection), OS1_A at the LiDAR
-                            stamp (points); fusion/tf_lookup.py
+                            stamp (points, crane pose); fusion/tf_lookup.py
                             rule (exact, else latest within
                             tf_max_latest_age_s, else the frame is published
                             as timeout, reason "no tf")
@@ -25,16 +25,26 @@ lidar_only / timeout ones, so a consumer sees every camera stamp.
 Times: perf_counter for processing; wall clock (time.time_ns) for latency,
 comparable with the camera node's rx_wall_ns on the same machine.
 
-Parameters: tuning_file, tf_max_latest_age_s (0.1), conf, max_wait_s,
-max_frames, world_frame, camera_frame, lidar_frame, stats_file.
+Crane front, monitoring zone and crane mask (fusion/crane_site.py): from
+system_params_file (the launch passes its params_file, the LiDAR nodes'
+config/system/<dataset>.yaml), moved with the crane pose at the LiDAR stamp
+when its crane.motion_source is "tf"; empty = the fixed 1st dataset values
+of config/fusion/zone.yaml and crane_mask.yaml (standalone runs).
+
+Parameters: system_params_file (""), tuning_file, tf_max_latest_age_s
+(0.1), conf, max_wait_s, max_frames, world_frame, camera_frame, lidar_frame,
+stats_file.
 
 Run (system python3, ROS_DOMAIN_ID=11):
-    python3 fusion/fusion_node.py [--ros-args -p stats_file:=/path/stats.json]
+    python3 fusion/fusion_node.py [--ros-args
+        -p system_params_file:=config/system/dataset_20261122.yaml
+        -p stats_file:=/path/stats.json]
 """
 
 import json
 import sys
 import time
+from dataclasses import replace
 from pathlib import Path
 
 import numpy as np
@@ -51,7 +61,6 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "fusion"))
 sys.path.insert(0, str(ROOT / "lidar"))
 
-from background import load_crane_front, load_crane_mask, load_zone  # noqa: E402
 from correction import load_class_sizes  # noqa: E402
 from detections import decode_frame  # noqa: E402
 from frame_sync import FrameAssembler  # noqa: E402
@@ -60,6 +69,7 @@ from fusion_core import (  # noqa: E402
 from fusion_messages import frame_to_json, frame_to_markers  # noqa: E402
 from object_estimator import ReferencePose  # noqa: E402
 from projection import Camera  # noqa: E402
+from crane_site import Site, crane_pose  # noqa: E402
 from tf_lookup import EXACT, LATEST, lookup_at, pose_parts  # noqa: E402
 
 
@@ -109,10 +119,17 @@ class FusionNode(Node):
         max_frames = int(p("max_frames", 30).value)
 
         self.tf_max_age = float(p("tf_max_latest_age_s", 0.1).value)
+        system_file = p("system_params_file", "").value
+        self.site = (Site.from_system_params(system_file) if system_file
+                     else Site.legacy())
+        static = None if self.site.moving else self.site.at()
 
         sizes, entries = load_class_sizes()
         self.config = FusionConfig(
-            class_sizes=sizes, zone=load_zone(), crane_mask=load_crane_mask(),
+            class_sizes=sizes,
+            zone=static.zone if static else None,
+            crane_mask=static.crane_mask if static else None,
+            front=static.front if static else None,
             conf_threshold=self.conf,
             aabb_references={c: tuple(e["reference_catalog"][:2])
                              for c, e in entries.items()
@@ -121,7 +138,6 @@ class FusionNode(Node):
         self.config = apply_tuning(
             self.config, load_tuning(tuning_file) if tuning_file
             else load_tuning())
-        self.front_x, self.outward = load_crane_front()
         self.assembler = FrameAssembler(max_wait, max_frames)
 
         self.tf_buffer = tf2_ros.Buffer()
@@ -149,7 +165,8 @@ class FusionNode(Node):
         self.published = 0
         self.no_calibration = 0
         self.get_logger().info(
-            f"fusion node started, conf {self.conf}, max_wait {max_wait}s")
+            f"fusion node started, conf {self.conf}, max_wait {max_wait}s, "
+            f"{self.site.describe()}")
 
     # ---- inputs ---------------------------------------------------------------
     def on_info(self, msg):
@@ -198,6 +215,13 @@ class FusionNode(Node):
             lidar_pose = ReferencePose(*self.lookup(self.lidar_frame,
                                                     lidar_stamp))
             config = self.config
+            if self.site.moving:
+                crane = self.site.crane_frame
+                pose = lidar_pose if crane in ("", self.lidar_frame) \
+                    else ReferencePose(*self.lookup(crane, lidar_stamp))
+                site = self.site.at(crane_pose(pose))
+                config = replace(config, zone=site.zone,
+                                 crane_mask=site.crane_mask, front=site.front)
         except tf2_ros.TransformException:
             self.tf_counts["no_tf"] += 1
             return "no tf"
@@ -249,8 +273,7 @@ class FusionNode(Node):
         self.pub.publish(String(data=frame_to_json(
             frame.camera_stamp, frame.lidar_stamp, frame.status, objects,
             counts, timing)))
-        self.marker_pub.publish(frame_to_markers(
-            frame.camera_stamp, objects, self.front_x, self.outward))
+        self.marker_pub.publish(frame_to_markers(frame.camera_stamp, objects))
         self.published += 1
 
         self.times["fusion_ms"].append(fusion_ms)

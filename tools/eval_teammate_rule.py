@@ -21,6 +21,8 @@ Uses the eval frame inside the rule (as the original does); it is a baseline,
 not a candidate pipeline.
 
 Usage: python3 tools/eval_teammate_rule.py [--split holdout --split S7]
+           [--system-params config/system/<dataset>.yaml]
+    (without --system-params: the 1st dataset zone of config/fusion)
 """
 
 import argparse
@@ -39,7 +41,7 @@ ROOT = Path(__file__).resolve().parents[1]
 for sub in ("lidar", "fusion", "tools"):
     sys.path.insert(0, str(ROOT / sub))
 
-from background import load_zone  # noqa: E402
+from crane_site import Site  # noqa: E402
 from detections import load_cache  # noqa: E402
 from eval_fusion_gt import (  # noqa: E402
     DET_CACHE, HOME, LIDAR_CACHE, SPLIT_NOTE, gt_records, match_frame, pct,
@@ -102,8 +104,14 @@ def main():
     ap.add_argument("--gate-extra", type=float, default=1.0)
     ap.add_argument("--out", default=str(HOME / "results" / "eval"
                                          / "teammate_rule_varied"))
+    ap.add_argument("--system-params",
+                    help="config/system/<dataset>.yaml of the bags: zone as "
+                         "the fusion node with system_params_file; default: "
+                         "config/fusion/zone.yaml (1st dataset only)")
     args = ap.parse_args()
-    zone = load_zone()
+    site = (Site.from_system_params(args.system_params)
+            if args.system_params else Site.legacy())
+    print(site.describe(), flush=True)
     rows = []
     for npz in sorted(LIDAR_CACHE.glob("*/*.npz")):
         bag = npz.stem
@@ -119,6 +127,7 @@ def main():
                                 calib["camera_A"]["translation"])
         pose = ReferencePose(calib["OS1_A"]["rotation_xyzw"],
                              calib["OS1_A"]["translation"])
+        zone = site.at_pose(pose).zone
         sensor = np.array(calib["OS1_A"]["translation"])
         _, det_frames = load_cache(DET_CACHE / npz.parent.name / f"{bag}.json",
                                    args.conf)
