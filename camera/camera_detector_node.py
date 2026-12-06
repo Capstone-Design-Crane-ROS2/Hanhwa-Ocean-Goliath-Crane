@@ -18,7 +18,7 @@ speed), total (start -> publish).
 
 Run (venv, ROS_DOMAIN_ID=11, no use_sim_time needed):
     ~/venv_camera/bin/python camera/camera_detector_node.py --ros-args \
-        -p model:=$HOME/capstone_rt/yolo26s_capstone_varied_20261104_openvino_model
+        [-p model:=<OpenVINO model dir>]   (default: DEFAULT_MODEL, v3)
 """
 
 import json
@@ -40,8 +40,11 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "fusion"))
 
 from detections import Detection, encode_frame  # noqa: E402
 
+# Team final model v3 (GitHub release model-v3-20261129, 23 classes incl.
+# large_vehicle, imgsz 960), unpacked under ~/capstone_rt.
 DEFAULT_MODEL = str(Path.home() / "capstone_rt"
-                    / "yolo26s_capstone_varied_20261104_openvino_model")
+                    / "yolo26s_capstone_v3_20261129_openvino960"
+                    / "yolo26s_capstone_v3_20261129_openvino_model")
 
 
 def stamp_ns(header):
