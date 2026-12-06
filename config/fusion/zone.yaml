@@ -1,0 +1,31 @@
+# Monitoring zone for reporting UNKNOWN (LiDAR-only) objects (fusion-zone-v1).
+#
+# TEMPORARY (2026-11-08). To be aligned with the danger zone of the risk
+# assessment later.
+#
+# Defined in the eval (crane-front) frame: x = distance out from the crane
+# contact face, y = left/right (+y left looking outward).
+#   x: 0 .. 55 m, |y| <= 15 m
+#
+# The fusion node must not depend on the GT, so it uses only the world
+# rectangle below. It was converted once from the site's eval_frame, which is
+# identical in all 35 bags' gt.json:
+#   x_eval = dx * (x_world - ox), y_eval = sy * (y_world - oy)
+#   ox = 398.88435030873717, oy = 0.052, dx = 1, sy = 1
+# so x_world = x_eval + ox, y_world = y_eval + oy.
+
+schema: fusion-zone-v1
+frame: world
+x: [398.884, 453.884]
+y: [-14.948, 15.052]
+
+definition_eval:
+  x: [0.0, 55.0]
+  y: [-15.0, 15.0]
+  eval_frame: {ox: 398.88435030873717, oy: 0.052, dx: 1, sy: 1}
+
+# Site geometry used for display/reporting distances (not GT): the crane
+# contact face is the plane world x = eval_frame.ox, outward = +x (dx = 1).
+crane_front:
+  x_world: 398.884
+  outward_sign: 1
