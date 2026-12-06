@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
 """ROS2 overlay node: draw /fusion/objects on the camera image (system Python).
 
-Inputs:  /rgb, /fusion/objects, /camera_info, TF world -> camera_A
+Inputs:  /rgb, /fusion/objects, /camera_info, TF world -> camera_A at each
+         image stamp (fusion/tf_lookup.py rule, tf_max_latest_age_s 0.1)
 Output:  /fusion/overlay  sensor_msgs/Image bgr8, scaled (default 0.5 ->
          960x540), header = the /rgb header
 Optional: save_dir -> one JPEG per drawn frame (for the demo video).
@@ -28,7 +29,6 @@ import tf2_ros
 from rclpy.executors import ExternalShutdownException
 from rclpy.node import Node
 from rclpy.qos import HistoryPolicy, QoSProfile, ReliabilityPolicy
-from rclpy.time import Time
 from sensor_msgs.msg import CameraInfo, Image
 from std_msgs.msg import String
 
@@ -39,6 +39,7 @@ sys.path.insert(0, str(ROOT / "lidar"))
 from background import load_crane_front  # noqa: E402
 from overlay import draw_frame  # noqa: E402
 from projection import Camera  # noqa: E402
+from tf_lookup import lookup_at, pose_parts  # noqa: E402
 
 
 def stamp_ns(header):
@@ -68,9 +69,12 @@ class FusionOverlayNode(Node):
         if self.save_dir:
             Path(self.save_dir).mkdir(parents=True, exist_ok=True)
         self.front_x, self.outward = load_crane_front()
+        self.tf_max_age = float(
+            self.declare_parameter("tf_max_latest_age_s", 0.1).value)
         self.images = OrderedDict()
         self.waiting = OrderedDict()
-        self.K = self.wh = self.camera = None
+        self.K = self.wh = None
+        self.no_tf = 0
         self.tf_buffer = tf2_ros.Buffer()
         self.tf_listener = tf2_ros.TransformListener(self.tf_buffer, self)
         qos = QoSProfile(history=HistoryPolicy.KEEP_LAST, depth=10,
@@ -90,18 +94,18 @@ class FusionOverlayNode(Node):
             self.K = np.array(msg.k).reshape(3, 3)
             self.wh = (msg.width, msg.height)
 
-    def get_camera(self):
-        if self.camera is None and self.K is not None:
-            try:
-                tf = self.tf_buffer.lookup_transform(
-                    "world", "camera_A", Time()).transform
-                r, t = tf.rotation, tf.translation
-                self.camera = Camera.from_tf(self.K, *self.wh,
-                                             (r.x, r.y, r.z, r.w),
-                                             (t.x, t.y, t.z))
-            except tf2_ros.TransformException:
-                pass
-        return self.camera
+    def get_camera(self, stamp):
+        """Camera at the image stamp (fusion node's TF rule), or None: then
+        lidar_only objects are listed in the side panel only."""
+        if self.K is None:
+            return None
+        try:
+            stamped, _ = lookup_at(self.tf_buffer, "world", "camera_A",
+                                   stamp, self.tf_max_age)
+        except tf2_ros.TransformException:
+            self.no_tf += 1
+            return None
+        return Camera.from_tf(self.K, *self.wh, *pose_parts(stamped))
 
     def on_image(self, msg):
         stamp = stamp_ns(msg.header)
@@ -127,7 +131,8 @@ class FusionOverlayNode(Node):
             img_msg.height, img_msg.step // 3, 3)[:, :img_msg.width]
         bgr = img[:, :, ::-1] if img_msg.encoding == "rgb8" else img
         vis = draw_frame(np.ascontiguousarray(bgr), frame["objects"],
-                         self.get_camera(), self.front_x, self.outward,
+                         self.get_camera(frame["camera_stamp_ns"]),
+                         self.front_x, self.outward,
                          header_lines(frame), self.scale)
         out = Image()
         out.header = img_msg.header
@@ -146,7 +151,8 @@ class FusionOverlayNode(Node):
     def report(self):
         if self.draw_ms:
             self.get_logger().info(
-                f"drawn {self.drawn}, draw p50 {np.median(self.draw_ms):.1f} ms")
+                f"drawn {self.drawn}, draw p50 {np.median(self.draw_ms):.1f} ms, "
+                f"no camera TF {self.no_tf}")
 
 
 def main():
