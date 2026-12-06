@@ -46,3 +46,8 @@ secrets*
 .DS_Store
 .vscode/
 .idea/
+
+# Demo window: per-run RViz layout, stage-1 draft screenshots
+demo/runtime/
+demo/draft_captures/
+demo/test_runs/
