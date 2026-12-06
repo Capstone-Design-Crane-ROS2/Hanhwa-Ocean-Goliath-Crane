@@ -20,6 +20,9 @@ them together (Ctrl-C, or after the bag with exit_on_bag_end:=true).
         the risk path (fusion/crane_site.py)
         Camera and fusion code: fusion_dir (on release/v1.0 the same
         checkout as repo_dir).
+    Overlay (optional, system python3, enable_overlay): fusion_overlay_node
+        /rgb + /fusion/objects + /risk/state -> /fusion/overlay (display
+        only, not in measured runs; fusion_dir required)
     Optional: ros2 bag play (bag_path), RViz2, tools/risk_topic_monitor.py
 
 Usage:
@@ -84,6 +87,8 @@ ARGS = [
     ("enable_camera", "false", "start the YOLO camera node (fusion_dir, "
      "camera_python required)"),
     ("enable_fusion", "false", "start fusion_node (fusion_dir required)"),
+    ("enable_overlay", "false", "start fusion_overlay_node (/fusion/overlay "
+     "with the risk band; display only; fusion_dir required)"),
     ("fusion_dir", "", "checkout that contains camera/ and fusion/"),
     ("camera_python", "", "interpreter of the camera venv, e.g. "
      "~/venv_camera/bin/python"),
@@ -209,6 +214,12 @@ def _setup(context):
         extra = ["-p", f"system_params_file:={params}"] if params else []
         actions.append(node("fusion_node", "fusion/fusion_node.py", extra,
                             root=fusion_dir))
+
+    if _bool(get, "enable_overlay"):
+        if not fusion_dir:
+            raise ValueError("enable_overlay needs fusion_dir")
+        actions.append(node("fusion_overlay_node",
+                            "fusion/fusion_overlay_node.py", root=fusion_dir))
 
     if _bool(get, "rviz"):
         actions.append(process("rviz2", [

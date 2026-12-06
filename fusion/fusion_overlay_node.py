@@ -6,6 +6,10 @@ Inputs:  /rgb, /fusion/objects, /camera_info, TF world -> camera_A at each
 Output:  /fusion/overlay  sensor_msgs/Image bgr8, scaled (default 0.5 ->
          960x540), header = the /rgb header
 Optional: save_dir -> one JPEG per drawn frame (for the demo video).
+risk_band (default true): a band with the latest /risk/state level, its
+object, distance from the crane front and time to collision is added above
+the image (fusion/risk_band.py; the image grows by the band height, 12 %).
+risk_band:=false gives the previous image.
 Labels show each object's front_distance_m from the fusion node (no crane
 geometry here).
 
@@ -19,7 +23,9 @@ Run: python3 fusion/fusion_overlay_node.py [--ros-args -p save_dir:=DIR]
 
 import array
 import json
+import signal
 import sys
+import threading
 import time
 from collections import OrderedDict
 from pathlib import Path
@@ -28,7 +34,8 @@ import cv2
 import numpy as np
 import rclpy
 import tf2_ros
-from rclpy.executors import ExternalShutdownException
+from rclpy.executors import ExternalShutdownException, SingleThreadedExecutor
+from rclpy.signals import SignalHandlerOptions
 from rclpy.node import Node
 from rclpy.qos import HistoryPolicy, QoSProfile, ReliabilityPolicy
 from sensor_msgs.msg import CameraInfo, Image
@@ -39,6 +46,7 @@ sys.path.insert(0, str(ROOT / "fusion"))
 sys.path.insert(0, str(ROOT / "lidar"))
 
 from overlay import draw_frame  # noqa: E402
+from risk_band import draw_risk_band  # noqa: E402
 from projection import Camera  # noqa: E402
 from tf_lookup import lookup_at, pose_parts  # noqa: E402
 
@@ -71,6 +79,8 @@ class FusionOverlayNode(Node):
             Path(self.save_dir).mkdir(parents=True, exist_ok=True)
         self.tf_max_age = float(
             self.declare_parameter("tf_max_latest_age_s", 0.1).value)
+        self.risk_band = bool(self.declare_parameter("risk_band", True).value)
+        self.risk_state = None
         self.images = OrderedDict()
         self.waiting = OrderedDict()
         self.K = self.wh = None
@@ -85,6 +95,8 @@ class FusionOverlayNode(Node):
                                             depth=30,
                                             reliability=ReliabilityPolicy.RELIABLE))
         self.create_subscription(CameraInfo, "/camera_info", self.on_info, 5)
+        if self.risk_band:
+            self.create_subscription(String, "/risk/state", self.on_risk, 10)
         self.pub = self.create_publisher(Image, "/fusion/overlay", 2)
         self.drawn = 0
         self.draw_ms = []
@@ -93,6 +105,11 @@ class FusionOverlayNode(Node):
         if self.K is None:
             self.K = np.array(msg.k).reshape(3, 3)
             self.wh = (msg.width, msg.height)
+
+    def on_risk(self, msg):
+        # Latest state (LiDAR stamps differ from camera stamps; the band
+        # shows the level the risk node published last).
+        self.risk_state = json.loads(msg.data)
 
     def get_camera(self, stamp):
         """Camera at the image stamp (fusion node's TF rule), or None: then
@@ -133,6 +150,11 @@ class FusionOverlayNode(Node):
         vis = draw_frame(np.ascontiguousarray(bgr), frame["objects"],
                          self.get_camera(frame["camera_stamp_ns"]),
                          header_lines(frame), self.scale)
+        if self.risk_band:
+            band = np.zeros((max(28, int(vis.shape[0] * 0.12)), vis.shape[1],
+                             3), np.uint8)
+            vis = np.vstack([draw_risk_band(band, self.risk_state,
+                                            height_frac=1.0), vis])
         out = Image()
         out.header = img_msg.header
         out.height, out.width = vis.shape[:2]
@@ -155,19 +177,30 @@ class FusionOverlayNode(Node):
 
 
 def main():
-    rclpy.init()
+    # SIGINT / SIGTERM only set a flag; the loop stops between callbacks,
+    # then report() and shutdown run with a valid context. rclpy's handler
+    # (context shut down while a callback publishes) and a KeyboardInterrupt
+    # raised inside rclpy's C++ calls ("Unable to convert call argument")
+    # both printed tracebacks when a run was stopped during playback (demo
+    # window 정지, 2026-12-06).
+    rclpy.init(signal_handler_options=SignalHandlerOptions.NO)
+    stop = threading.Event()
+    for sig in (signal.SIGINT, signal.SIGTERM):
+        signal.signal(sig, lambda *_: stop.set())
     node = None
     try:
         node = FusionOverlayNode()
-        rclpy.spin(node)
-    except (KeyboardInterrupt, ExternalShutdownException):
+        executor = SingleThreadedExecutor()
+        executor.add_node(node)
+        while not stop.is_set() and rclpy.ok():
+            executor.spin_once(timeout_sec=0.1)
+    except ExternalShutdownException:
         pass
     finally:
         if node is not None:
             node.report()
             node.destroy_node()
-        if rclpy.ok():
-            rclpy.shutdown()
+        rclpy.try_shutdown()
 
 
 if __name__ == "__main__":
