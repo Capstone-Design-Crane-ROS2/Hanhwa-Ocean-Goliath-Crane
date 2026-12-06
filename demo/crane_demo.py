@@ -124,7 +124,7 @@ DEMO_BAGS = [
             / "capstone_b2_12_crane_dartout_s00_static_run01"),
     DemoBag("작업자 바로 앞 (경고)", "작업자가 크레인 앞 1 m에 서 있음",
             D1 / "S2_거리스윕_3명" / "cap02_row_sweep_3p_1_50_s00_x001.0m_run01"),
-    DemoBag("실측 · LiDAR만 (근접 통과)", "실제 녹화: 2명이 센서 바로 앞을 지나감 "
+    DemoBag("실측 · LiDAR만 · 근접 통과 (정상 → 경고)", "실제 녹화: 2명이 센서 바로 앞을 지나감 "
             "(크레인 없음, 가상 앞면)",
             DR / "S09_근접통과_2명_나란히걷기"
             / "real_20261119_150530_s09_near_pass_pair_walk"),
