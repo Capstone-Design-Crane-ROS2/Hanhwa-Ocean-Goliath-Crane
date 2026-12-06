@@ -43,7 +43,9 @@ Run (system python3, ROS_DOMAIN_ID=11):
 """
 
 import json
+import signal
 import sys
+import threading
 import time
 from dataclasses import replace
 from pathlib import Path
@@ -51,7 +53,8 @@ from pathlib import Path
 import numpy as np
 import rclpy
 import tf2_ros
-from rclpy.executors import ExternalShutdownException
+from rclpy.executors import ExternalShutdownException, SingleThreadedExecutor
+from rclpy.signals import SignalHandlerOptions
 from rclpy.node import Node
 from rclpy.qos import HistoryPolicy, QoSProfile, ReliabilityPolicy
 from sensor_msgs.msg import CameraInfo, PointCloud2
@@ -307,19 +310,30 @@ class FusionNode(Node):
 
 
 def main():
-    rclpy.init()
+    # SIGINT / SIGTERM only set a flag; the loop stops between callbacks,
+    # then report() and shutdown run with a valid context. rclpy's handler
+    # (context shut down while a callback publishes) and a KeyboardInterrupt
+    # raised inside rclpy's C++ calls ("Unable to convert call argument")
+    # both printed tracebacks when a run was stopped during playback (demo
+    # window 정지, 2026-12-06).
+    rclpy.init(signal_handler_options=SignalHandlerOptions.NO)
+    stop = threading.Event()
+    for sig in (signal.SIGINT, signal.SIGTERM):
+        signal.signal(sig, lambda *_: stop.set())
     node = None
     try:
         node = FusionNode()
-        rclpy.spin(node)
-    except (KeyboardInterrupt, ExternalShutdownException):
+        executor = SingleThreadedExecutor()
+        executor.add_node(node)
+        while not stop.is_set() and rclpy.ok():
+            executor.spin_once(timeout_sec=0.1)
+    except ExternalShutdownException:
         pass
     finally:
         if node is not None:
             node.report()
             node.destroy_node()
-        if rclpy.ok():
-            rclpy.shutdown()
+        rclpy.try_shutdown()
 
 
 if __name__ == "__main__":
