@@ -89,6 +89,12 @@ ARGS = [
     ("enable_fusion", "false", "start fusion_node (fusion_dir required)"),
     ("enable_overlay", "false", "start fusion_overlay_node (/fusion/overlay "
      "with the risk band; display only; fusion_dir required)"),
+    ("fusion_overrides", "", "space separated name:=value parameters for "
+     "fusion_node, e.g. 'max_wait_s:=0.75' (the demo window); empty = node "
+     "defaults"),
+    ("overlay_overrides", "", "space separated name:=value parameters for "
+     "fusion_overlay_node, e.g. 'stabilize:=true' (the demo window); empty "
+     "= node defaults"),
     ("fusion_dir", "", "checkout that contains camera/ and fusion/"),
     ("camera_python", "", "interpreter of the camera venv, e.g. "
      "~/venv_camera/bin/python"),
@@ -121,6 +127,16 @@ def _bool(get, name):
     if value not in ("true", "false", "1", "0"):
         raise ValueError(f"{name} must be true or false, got {value!r}")
     return value in ("true", "1")
+
+
+def _overrides(get, name):
+    """["-p", "a:=1", ...] from a space separated 'a:=1 b:=2' argument."""
+    out = []
+    for item in get(name).split():
+        if ":=" not in item:
+            raise ValueError(f"{name} item {item!r} needs :=")
+        out += ["-p", item]
+    return out
 
 
 def _file(path, what):
@@ -215,6 +231,7 @@ def _setup(context):
         if not fusion_dir:
             raise ValueError("enable_fusion needs fusion_dir")
         extra = ["-p", f"system_params_file:={params}"] if params else []
+        extra += _overrides(get, "fusion_overrides")
         actions.append(node("fusion_node", "fusion/fusion_node.py", extra,
                             root=fusion_dir))
 
@@ -222,7 +239,9 @@ def _setup(context):
         if not fusion_dir:
             raise ValueError("enable_overlay needs fusion_dir")
         actions.append(node("fusion_overlay_node",
-                            "fusion/fusion_overlay_node.py", root=fusion_dir))
+                            "fusion/fusion_overlay_node.py",
+                            _overrides(get, "overlay_overrides"),
+                            root=fusion_dir))
 
     if _bool(get, "rviz"):
         actions.append(process("rviz2", [

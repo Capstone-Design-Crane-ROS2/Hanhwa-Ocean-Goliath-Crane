@@ -75,9 +75,23 @@ USB 디스크에서 처음 읽는 bag은 미리 읽기에 1–2분이 걸리고,
      카메라 + 퓨전 + 오버레이(`enable_overlay:=true`), RViz.
    - 실측: `real_20261119.yaml`과 `tools/run_real_bags.sh`의 토픽·TF 설정, **LiDAR만**
      (카메라·퓨전·오버레이는 켤 수 없음).
-4. 실행 창은 화면 오른쪽, RViz는 나머지 영역에 놓입니다. RViz는 위에 카메라 영상(위험 단계 띠 포함),
+4. 시뮬레이션(카메라 + 퓨전)에서는 실행 창만 다음 두 설정을 더 넘깁니다. `ros2 launch`를 직접 실행하면
+   그대로 기본값입니다(`/fusion/objects`와 평가 수치는 바뀌지 않음).
+   - `fusion_overrides:=max_wait_s:=0.75`: 퓨전 노드가 한 프레임의 나머지 절반(카메라 또는 LiDAR 결과)을
+     기다리는 시간(기본 0.5초). 원격 화면 시연 구성에서 LiDAR 경로 지연이 p95 0.42초, 최대 0.50초까지
+     나와(2026-12-07) 0.5초면 늦은 프레임이 노랑(camera_only)으로 바뀌었습니다.
+   - `overlay_overrides:=stabilize:=true`: 오버레이 화면 안정화(`fusion/overlay_hold.py`).
+     - full이 아닌 프레임(camera_only, lidar_only)에서는 직전 full 프레임의 fused 물체를 0.5초까지 이어 그립니다.
+       흐린 초록, 얇은 선, 이름 뒤에 "(held)"가 붙습니다. 같은 물체(같은 LiDAR 추적 번호, 또는 겹치는 상자)의
+       이번 프레임 표시는 빠집니다.
+     - timeout 프레임은 직전 화면을 다시 보여 주고, 아래에 작게 "timeout - previous image"라고 씁니다.
+     - 재생 시작(또는 반복 재생으로 처음으로 돌아감) 뒤 첫 2초는 "준비 중"을 보여 줍니다.
+5. 실행 창은 화면 오른쪽, RViz는 나머지 영역에 놓입니다. RViz는 위에 카메라 영상(위험 단계 띠 포함),
    아래에 크레인을 따라가는 3차원 화면입니다(`config/rviz/crane_demo.rviz`를 화면 크기에 맞춰
    `demo/runtime/`에 복사해 씀).
+   시뮬레이션의 3차원 화면에는 물체 점, 물체 상자, 크레인 앞면 선만 그리고 배경 점군
+   (`/lidar/points_preprocessed`, 프레임당 약 4만 7천 점)은 끕니다. rviz2 CPU가 169 %에서 112 %로 줄었습니다
+   (2026-12-07, 시험 화면). 실측(LiDAR만)에서는 배경 점군을 켭니다.
 
 ## 2차 데이터의 카메라 처리 (LiDAR 짝 영상 우선)
 
@@ -92,6 +106,17 @@ USB 디스크에서 처음 읽는 bag은 미리 읽기에 1–2분이 걸리고,
   대신 오버레이에 나오는 프레임은 거의 모두 퓨전된 프레임입니다.
 - 1차와 실측 설정에는 이 항목이 없어 동작이 그대로입니다.
 
+## 기록 (`~/capstone_rt/demo_logs/`)
+
+12/7 01:07 시연 중 NUC가 리셋됐을 때 직전 상태가 디스크에 남지 않았습니다. 그래서 실행 창은 다음을 남깁니다.
+
+- `<세션>_window.log`: 창의 로그(launch 출력, 상태 문구, 위험 단계 변화). 한 줄씩 바로 디스크에 씁니다.
+- `<세션>_sysrec.jsonl`: `demo/sysrec.py`. 창을 연 때부터 닫을 때까지 1초마다 CPU, 코어별 주파수, 온도,
+  스로틀링 카운터, iGPU, 메모리, 프로세스별 CPU를 씁니다. 고급 설정의 "시스템 상태 기록"을 끄면 멈춥니다.
+- `<세션>_sysrec_alert.txt`: 코어 100°C 이상 또는 스로틀링 급증일 때만 생깁니다(기록만 하고 실행은 멈추지 않음).
+
+세션 이름은 창을 연 시각(`20261207-091500`)이고, 최근 30개 세션만 남깁니다.
+
 ## 정지와 창 닫기
 
 정지 버튼이나 창 닫기(실행 중이어도 됨)는 `ros2 launch`에 SIGINT(= Ctrl-C)를 보내 모든 노드를
@@ -100,5 +125,5 @@ USB 디스크에서 처음 읽는 bag은 미리 읽기에 1–2분이 걸리고,
 
 ## 기존 실행 방법
 
-`ros2 launch launch/crane_safety.launch.py ...`는 그대로입니다. 새 인자 `enable_overlay`(기본 false)만
-추가되었습니다.
+`ros2 launch launch/crane_safety.launch.py ...`는 그대로입니다. 새 인자는 `enable_overlay`(기본 false),
+`fusion_overrides`, `overlay_overrides`(기본 빈 값 = 노드 기본값)뿐입니다.

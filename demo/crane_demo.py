@@ -23,6 +23,17 @@ User flow: choose a scene (or "다른 bag 폴더 열기…") -> 시작 -> 정지
      each loop restart), and demo/start_check.py warns in the status line
      and the log when the start of the bag was still lost or the TF was
      missing at the start ("..., 다시 시작을 권함").
+  6. simulation with fusion: the fusion node waits up to 0.75 s (node
+     default 0.5 s) for the second half of a frame, and the overlay runs
+     with stabilize:=true (fusion/overlay_hold.py: held boxes, timeout keeps
+     the previous image, "준비 중" for the first 2 s). Only this window
+     passes them (fusion_overrides / overlay_overrides launch arguments);
+     a hand-run ros2 launch keeps the defaults.
+Logs: ~/capstone_rt/demo_logs/<session>_window.log (window log and status
+  changes, each line written to disk at once) and <session>_sysrec.jsonl
+  (demo/sysrec.py: CPU, temperatures, throttling, CPU per process, every
+  second, from opening to closing the window; "시스템 상태 기록" in 고급
+  설정 turns it off). The newest LOG_KEEP_SESSIONS sessions are kept.
 정지 / closing the window: SIGINT to ros2 launch (= Ctrl-C, every node
   stops itself), SIGTERM then SIGKILL to the process group if it hangs,
   then a check that nothing of the group is left.
@@ -83,6 +94,14 @@ PLAY_DELAY_S = 2.0
 LOOP_GAP_HIDE_S = PLAY_DELAY_S + 2.0
 STOP_SIGINT_WAIT_S = 25.0     # then SIGTERM to the group
 STOP_SIGTERM_WAIT_S = 8.0     # then SIGKILL
+# Fusion wait for the other half of a frame (node default 0.5 s): the LiDAR
+# path (merge -> objects) of the demo set-up reached p95 0.42 s, max 0.50 s
+# (truck crossing on the remote screen, 2026-12-07), so 0.5 s turned late
+# frames into camera_only ones. Demo window only.
+FUSION_MAX_WAIT_S = 0.75
+DEMO_LOGS = Path.home() / "capstone_rt" / "demo_logs"
+LOG_KEEP_SESSIONS = 30        # newest window sessions kept in DEMO_LOGS
+SYSREC = REPO / "demo" / "sysrec.py"
 
 
 @dataclass
@@ -379,6 +398,27 @@ def _child_setup():
     libc.prctl(1, signal.SIGINT)   # PR_SET_PDEATHSIG
 
 
+def _sysrec_setup():
+    # The recorder ends with the window, also if the window is killed.
+    libc = ctypes.CDLL("libc.so.6", use_errno=True)
+    libc.prctl(1, signal.SIGTERM)   # PR_SET_PDEATHSIG
+
+
+def prune_logs(folder, keep):
+    """Delete the files of all but the newest `keep` sessions in folder
+    (session = file name before the first "_", e.g. 20261207-091500)."""
+    sessions = {}
+    for f in folder.iterdir():
+        if f.is_file() and "_" in f.name:
+            sessions.setdefault(f.name.split("_", 1)[0], []).append(f)
+    for name in sorted(sessions)[:max(0, len(sessions) - keep)]:
+        for f in sessions[name]:
+            try:
+                f.unlink()
+            except OSError:
+                pass
+
+
 def group_pids(pgid):
     """Live processes of the run's process group (own processes only)."""
     pids = []
@@ -464,6 +504,9 @@ def write_rviz_config(path, x, y, width, height, real):
         # behind the sensor (world origin) towards the virtual front (x=2).
         vm["Displays"] = [d for d in vm["Displays"]
                           if not d["Class"].endswith("/Image")]
+        for d in vm["Displays"]:   # background cloud: off in the template
+            if d.get("Name", "").startswith("Preprocessed"):
+                d["Enabled"] = d["Value"] = True
         for d in vm["Displays"]:
             if d["Class"].endswith("/Grid"):
                 d["Reference Frame"] = "<Fixed Frame>"
@@ -514,10 +557,19 @@ class Collapsible(QWidget):
 
 class DemoWindow(QWidget):
 
-    def __init__(self, ros, log_file=None):
+    def __init__(self, ros, log_file=None, overlay_draw_log=None):
         super().__init__()
         self.ros = ros
         self.log_file = open(log_file, "a") if log_file else None
+        self.overlay_draw_log = overlay_draw_log
+        self.session = time.strftime("%Y%m%d-%H%M%S")
+        self.sysrec_proc = None
+        try:
+            DEMO_LOGS.mkdir(parents=True, exist_ok=True)
+            prune_logs(DEMO_LOGS, LOG_KEEP_SESSIONS - 1)
+            self.disk_log = open(DEMO_LOGS / f"{self.session}_window.log", "a")
+        except OSError:
+            self.disk_log = None
         self.info_cache = {}
         self.bag = None            # BagInfo of the selection
         self.phase = "idle"        # idle preread launching running stopping
@@ -623,8 +675,13 @@ class DemoWindow(QWidget):
         self.camera = QCheckBox("카메라 인식 (YOLO)")
         self.fusion = QCheckBox("카메라–LiDAR 퓨전과 영상 표시")
         self.rviz = QCheckBox("3차원 화면 (RViz)", checked=True)
+        self.sysrec = QCheckBox("시스템 상태 기록 (CPU·온도, 1초마다)",
+                                checked=True)
+        self.sysrec.setToolTip(str(DEMO_LOGS))
         self.camera.toggled.connect(self._camera_toggled)
-        for box in (self.loop, self.camera, self.fusion, self.rviz):
+        self.sysrec.toggled.connect(self._sysrec_toggled)
+        for box in (self.loop, self.camera, self.fusion, self.rviz,
+                    self.sysrec):
             form.addRow("", box)
         self.adv_note = QLabel(objectName="hint", wordWrap=True)
         form.addRow("", self.adv_note)
@@ -636,6 +693,39 @@ class DemoWindow(QWidget):
         self.busy_widgets = [self.bag_list, self.open_btn, self.dataset_combo,
                              adv]
         self.update_buttons()
+
+    def _sysrec_toggled(self, on):
+        if on:
+            self.start_sysrec()
+        else:
+            self.stop_sysrec()
+
+    def start_sysrec(self):
+        if self.sysrec_proc is not None and self.sysrec_proc.poll() is None:
+            return
+        out = DEMO_LOGS / f"{self.session}_sysrec.jsonl"
+        try:
+            self.sysrec_proc = subprocess.Popen(
+                [sys.executable, "-I", str(SYSREC), str(out),
+                 str(DEMO_LOGS / f"{self.session}_sysrec_alert.txt")],
+                stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL, preexec_fn=_sysrec_setup)
+            self.write_log(f"[창] 시스템 상태 기록 시작: {out}")
+        except OSError as exc:
+            self.sysrec_proc = None
+            self.write_log(f"[창] 시스템 상태 기록을 시작하지 못했습니다: {exc}")
+
+    def stop_sysrec(self):
+        proc, self.sysrec_proc = self.sysrec_proc, None
+        if proc is None:
+            return
+        if proc.poll() is None:
+            proc.terminate()
+            try:
+                proc.wait(timeout=3)
+            except subprocess.TimeoutExpired:
+                proc.kill()
+        self.write_log("[창] 시스템 상태 기록 끝")
 
     def _camera_toggled(self, on):
         self.fusion.setEnabled(on and not self.is_real())
@@ -679,6 +769,15 @@ class DemoWindow(QWidget):
         if self.log_file:
             self.log_file.write(f"{stamp} {text}\n")
             self.log_file.flush()
+        if self.disk_log:
+            # written to disk at once: the 12/07 reset left no window log
+            try:
+                self.disk_log.write(f"{time.strftime('%Y-%m-%d')} {stamp} "
+                                    f"{text}\n")
+                self.disk_log.flush()
+                os.fsync(self.disk_log.fileno())
+            except (OSError, ValueError):
+                pass
 
     def update_buttons(self):
         idle = self.phase == "idle"
@@ -845,6 +944,12 @@ class DemoWindow(QWidget):
             f"enable_fusion:={str(fusion).lower()}",
             f"enable_overlay:={str(fusion).lower()}",
         ]
+        if fusion:
+            overlay = ["stabilize:=true"]
+            if self.overlay_draw_log:      # test hook
+                overlay.append(f"draw_log:={self.overlay_draw_log}")
+            args += [f"fusion_overrides:=max_wait_s:={FUSION_MAX_WAIT_S:g}",
+                     "overlay_overrides:=" + " ".join(overlay)]
         play_args = ["-d", f"{PLAY_DELAY_S:g}"]
         if real:
             args += REAL_LAUNCH_ARGS[:3]
@@ -1113,6 +1218,7 @@ class DemoWindow(QWidget):
 
     def after_stop(self):
         if self.closing:
+            self.stop_sysrec()
             self.ros.close()
             QApplication.quit()
 
@@ -1120,6 +1226,7 @@ class DemoWindow(QWidget):
     def closeEvent(self, event):
         if self.phase == "idle":
             self.closing = True
+            self.stop_sysrec()
             self.ros.close()
             event.accept()
             return
@@ -1227,16 +1334,21 @@ def main():
     ap.add_argument("--test-script")
     ap.add_argument("--test-report")
     ap.add_argument("--log-file")
+    ap.add_argument("--overlay-draw-log",
+                    help="test hook: overlay draw_log file (one JSON line "
+                    "per overlay image)")
     args = ap.parse_args()
     app = QApplication(sys.argv[:1])
     app.setApplicationName("crane_demo")
     ros = RosWatcher()
-    win = DemoWindow(ros, args.log_file)
+    win = DemoWindow(ros, args.log_file, args.overlay_draw_log)
     area = app.primaryScreen().availableGeometry()
     width = window_width(area)
     win.setGeometry(area.right() - width + 1, area.top(), width,
                     area.height())
     win.show()
+    if win.sysrec.isChecked():
+        win.start_sysrec()
     # SIGTERM / SIGHUP (session closed): stop the run like the close button.
     for sig in (signal.SIGTERM, signal.SIGHUP, signal.SIGINT):
         signal.signal(sig, lambda *_: QTimer.singleShot(0, win.request_close))
