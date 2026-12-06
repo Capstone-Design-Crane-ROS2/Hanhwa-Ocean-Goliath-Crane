@@ -204,10 +204,13 @@ def _setup(context):
                              "camera_python")
         model = get("camera_model")
         extra = ["-p", f"model:={os.path.expanduser(model)}"] if model else []
+        # params_file: the 2nd dataset config sets sync_topic (LiDAR-paired
+        # images first); the others have no camera_detector_node section.
         actions.append(node("camera_detector_node",
                             "camera/camera_detector_node.py", extra,
                             interpreter=_file(camera_python, "camera_python"),
-                            root=fusion_dir))
+                            root=fusion_dir,
+                            params_files=[params] if params else []))
     if _bool(get, "enable_fusion"):
         if not fusion_dir:
             raise ValueError("enable_fusion needs fusion_dir")
