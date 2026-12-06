@@ -14,9 +14,12 @@ them together (Ctrl-C, or after the bag with exit_on_bag_end:=true).
     Risk (system python3): risk_node /lidar/objects -> /risk/state,
         /risk/level, /risk/markers; params config/risk.yaml (+ overrides)
     Camera (optional, separate venv interpreter): camera_detector_node
-    Fusion (optional, system python3): fusion_node
-        Camera and fusion code belongs to the other team member and lives in
-        another checkout (fusion_dir); it is only started, never changed.
+    Fusion (optional, system python3): fusion_node, given
+        system_params_file:=<params_file> so its crane front, monitoring zone
+        and crane mask come from the same lidar_object_node.crane values as
+        the risk path (fusion/crane_site.py)
+        Camera and fusion code: fusion_dir (on release/v1.0 the same
+        checkout as repo_dir).
     Optional: ros2 bag play (bag_path), RViz2, tools/risk_topic_monitor.py
 
 Usage:
@@ -203,7 +206,8 @@ def _setup(context):
     if _bool(get, "enable_fusion"):
         if not fusion_dir:
             raise ValueError("enable_fusion needs fusion_dir")
-        actions.append(node("fusion_node", "fusion/fusion_node.py",
+        extra = ["-p", f"system_params_file:={params}"] if params else []
+        actions.append(node("fusion_node", "fusion/fusion_node.py", extra,
                             root=fusion_dir))
 
     if _bool(get, "rviz"):

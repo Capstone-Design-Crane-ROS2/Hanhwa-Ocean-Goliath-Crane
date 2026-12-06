@@ -8,7 +8,9 @@ this code:
     calibration     Camera (K, world <- camera_A), world <- OS1_A pose
 
 Processing uses only world, OS1_A and camera_A. GT and the eval frame are
-not used here; the zone and crane mask are fixed world boxes from config.
+not used here. The zone, crane mask and crane front come in FusionConfig
+(fusion/crane_site.py: from the system params file, moved with the crane
+pose per LiDAR stamp, or the fixed config/fusion values).
 
 Output per object (source):
     fused       detection + LiDAR object(s): class, score, positions
@@ -16,6 +18,9 @@ Output per object (source):
                 (phase 1; ground back-projection is phase 2)
     lidar_only  LiDAR object without detection, not crane, centre inside
                 the zone: class "unknown"
+front_distance_m (fused, lidar_only): outward distance of the object's
+nearest point from the crane front plane (FusionConfig.front), None when
+the config has no front.
 
 Edge boxes (off by default, FusionConfig.edge_margin_px): a detection box
 within edge_margin_px of an image border is flagged "box_edge" plus
@@ -63,6 +68,9 @@ class FusionConfig:
     edge_margin_px: float = 0.0          # 0 = off (no flags, no change)
     edge_correction_scale: float = 1.0   # correction share kept for boxes
                                          # cut at the left/right border
+    # Crane front plane (crane_boundary.PlaneBoundary or anything with
+    # distance(bbox_min, bbox_max)); None = no front_distance_m.
+    front: Optional[object] = None
 
 
 def load_tuning(path=TUNING):
@@ -120,6 +128,7 @@ class FusedObject:
     nearest_point: Optional[np.ndarray] = None
     nearest_horizontal_distance: Optional[float] = None
     nearest_distance: Optional[float] = None
+    front_distance: Optional[float] = None
     size_observed: Optional[np.ndarray] = None
     size_class: Optional[tuple] = None
     match: Optional[dict] = None
@@ -156,6 +165,8 @@ def object_to_dict(obj):
         else round(obj.nearest_horizontal_distance, 3),
         "nearest_distance_m": None if obj.nearest_distance is None
         else round(obj.nearest_distance, 3),
+        "front_distance_m": None if obj.front_distance is None
+        else round(obj.front_distance, 3),
         "size_observed_m": _round(obj.size_observed),
         "size_class_m": None if obj.size_class is None
         else list(obj.size_class),
@@ -319,4 +330,9 @@ def fuse_frame(object_points, lidar_ids, detections: List[Detection], camera,
             obj.points_world = pts
         objects.append(obj)
         counts["lidar_only"] += 1
+    if config.front is not None:
+        for obj in objects:
+            if obj.nearest_point is not None:
+                p = np.asarray(obj.nearest_point, dtype=np.float64)
+                obj.front_distance = float(config.front.distance(p, p))
     return FusionResult(objects, counts)

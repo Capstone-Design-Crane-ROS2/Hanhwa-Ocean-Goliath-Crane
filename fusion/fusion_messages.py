@@ -51,8 +51,11 @@ def _corners(center, size):
             for sz in (-1, 1) for sx, sy in ((-1, -1), (1, -1), (1, 1), (-1, 1))]
 
 
-def frame_to_markers(stamp, objects, front_x=None, outward_sign=1.0):
-    """MarkerArray (frame world): DELETEALL, then box + label per object."""
+def frame_to_markers(stamp, objects):
+    """MarkerArray (frame world): DELETEALL, then box + label per object.
+
+    Label: class, plus the object's front_distance_m (fusion node, crane
+    front of that frame) when it has one."""
     header = Header(frame_id="world")
     header.stamp.sec = int(stamp // 1_000_000_000)
     header.stamp.nanosec = int(stamp % 1_000_000_000)
@@ -82,9 +85,9 @@ def frame_to_markers(stamp, objects, front_x=None, outward_sign=1.0):
         label.scale.z = 0.7
         label.color = ColorRGBA(r=r, g=g, b=b, a=1.0)
         text = obj["class"]
-        p = obj.get("nearest_point_world")
-        if front_x is not None and p is not None:
-            text += f" {outward_sign * (p[0] - front_x):.1f}m"
+        d = obj.get("front_distance_m")
+        if d is not None:
+            text += f" {d:.1f}m"
         label.text = text
         markers += [box, label]
         k += 1

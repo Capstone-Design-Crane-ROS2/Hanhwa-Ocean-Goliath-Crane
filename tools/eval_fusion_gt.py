@@ -49,6 +49,9 @@ fused objects in the zone that are false_positive_candidate.
 Usage:
     python3 tools/eval_fusion_gt.py [--split validation] [--conf 0.25]
         [--min-r-obj 0.5] [--tuning FILE] [--out DIR] [--tag NAME]
+        [--system-params config/system/<dataset>.yaml] [--class-sizes FILE]
+    Without --system-params the zone / crane mask / front are the 1st
+    dataset values of config/fusion (do not use it for other datasets).
 """
 
 import argparse
@@ -56,6 +59,7 @@ import csv
 import json
 import sys
 import time
+from dataclasses import replace
 from collections import defaultdict
 from pathlib import Path
 
@@ -68,7 +72,7 @@ for sub in ("lidar", "fusion", "tools"):
     sys.path.insert(0, str(ROOT / sub))
 
 from association import AssociationParams  # noqa: E402
-from background import load_crane_mask, load_zone  # noqa: E402
+from crane_site import Site  # noqa: E402
 from cluster_extractor import EuclideanClusterExtractor  # noqa: E402
 from correction import CorrectionParams, load_class_sizes  # noqa: E402
 from detections import load_cache  # noqa: E402
@@ -261,6 +265,9 @@ def evaluate_bag(npz_path, det_path, config, args):
     fuse_camera = perturbed_camera(camera, args, Path(npz_path).stem)
     lidar_pose = ReferencePose(calib["OS1_A"]["rotation_xyzw"],
                                calib["OS1_A"]["translation"])
+    site = args.site.at_pose(lidar_pose)
+    config = replace(config, zone=site.zone, crane_mask=site.crane_mask,
+                     front=site.front)
     sensor = np.array(calib["OS1_A"]["translation"])
     _, det_frames = load_cache(det_path)
     extractor = EuclideanClusterExtractor()
@@ -622,11 +629,23 @@ def main():
     ap.add_argument("--lidar-cache", default=str(LIDAR_CACHE))
     ap.add_argument("--out", default=str(HOME / "results" / "eval"))
     ap.add_argument("--tag", default="")
+    ap.add_argument("--system-params",
+                    help="config/system/<dataset>.yaml of the bags: zone, "
+                         "crane mask and front as the fusion node with "
+                         "system_params_file (fusion/crane_site.py); "
+                         "default: config/fusion zone.yaml / crane_mask.yaml "
+                         "(1st dataset only)")
+    ap.add_argument("--class-sizes", help="class_sizes.yaml (default: "
+                                          "config/fusion/class_sizes.yaml)")
     args = ap.parse_args()
+    args.site = (Site.from_system_params(args.system_params)
+                 if args.system_params else Site.legacy())
+    print(args.site.describe(), flush=True)
 
-    sizes, entries = load_class_sizes()
+    sizes, entries = (load_class_sizes(args.class_sizes) if args.class_sizes
+                      else load_class_sizes())
     config = FusionConfig(
-        class_sizes=sizes, zone=load_zone(), crane_mask=load_crane_mask(),
+        class_sizes=sizes, zone=None, crane_mask=None,
         conf_threshold=args.conf,
         association=AssociationParams(min_r_obj=args.min_r_obj,
                                       merge_fragments=not args.no_merge),
@@ -666,7 +685,8 @@ def main():
               flush=True)
 
     summary = summarize(records, unmatched, base, frames)
-    summary["params"] = {k: v for k, v in vars(args).items()}
+    summary["params"] = {k: v for k, v in vars(args).items() if k != "site"}
+    summary["site"] = args.site.describe()
     summary["offline_fuse_ms_p50_p95"] = [pct(times, 50), pct(times, 95)]
 
     tag = args.tag or (f"conf{args.conf:g}_robj{args.min_r_obj:g}"
