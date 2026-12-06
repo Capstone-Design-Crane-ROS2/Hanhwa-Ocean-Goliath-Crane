@@ -13,6 +13,14 @@ lidar_merge_360:
     scan_offsets: [0]
     log_skips: false
 
+# Camera node (camera/camera_detector_node.py; the launch passes this file):
+# only the camera frame at a scan stamp can be fused, so detect the frames
+# named on /lidar/merge_sync first instead of the newest one (at the real-time
+# rate newest-wins skipped the paired frame of 42-60 % of the scans).
+camera_detector_node:
+  ros__parameters:
+    sync_topic: /lidar/merge_sync
+
 lidar_object_node:
   ros__parameters:
     crane:
