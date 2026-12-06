@@ -6,7 +6,13 @@ Inputs
     /lidar/merge_sync       String JSON {camera_stamp_ns, lidar_stamps_ns}
     /lidar/objects          String JSON lidar-objects-v1 (team object node)
     /lidar/objects/points   PointCloud2 x, y, z, object_id (team object node)
-    /camera_info, TF world -> camera_A and world -> OS1_A (/tf_static)
+    /camera_info, TF world -> camera_A and world -> OS1_A (/tf_static or
+                            /tf), looked up per frame: camera_A at the
+                            camera stamp (projection), OS1_A at the LiDAR
+                            stamp (points); fusion/tf_lookup.py
+                            rule (exact, else latest within
+                            tf_max_latest_age_s, else the frame is published
+                            as timeout, reason "no tf")
 Outputs
     /fusion/objects         String JSON fusion-objects-v1 (fusion_messages.py)
     /fusion/markers         MarkerArray in "world" for RViz2
@@ -18,6 +24,9 @@ lidar_only / timeout ones, so a consumer sees every camera stamp.
 
 Times: perf_counter for processing; wall clock (time.time_ns) for latency,
 comparable with the camera node's rx_wall_ns on the same machine.
+
+Parameters: tuning_file, tf_max_latest_age_s (0.1), conf, max_wait_s,
+max_frames, world_frame, camera_frame, lidar_frame, stats_file.
 
 Run (system python3, ROS_DOMAIN_ID=11):
     python3 fusion/fusion_node.py [--ros-args -p stats_file:=/path/stats.json]
@@ -34,7 +43,6 @@ import tf2_ros
 from rclpy.executors import ExternalShutdownException
 from rclpy.node import Node
 from rclpy.qos import HistoryPolicy, QoSProfile, ReliabilityPolicy
-from rclpy.time import Time
 from sensor_msgs.msg import CameraInfo, PointCloud2
 from std_msgs.msg import String
 from visualization_msgs.msg import MarkerArray
@@ -52,6 +60,7 @@ from fusion_core import (  # noqa: E402
 from fusion_messages import frame_to_json, frame_to_markers  # noqa: E402
 from object_estimator import ReferencePose  # noqa: E402
 from projection import Camera  # noqa: E402
+from tf_lookup import EXACT, LATEST, lookup_at, pose_parts  # noqa: E402
 
 
 def stamp_ns(header):
@@ -99,6 +108,8 @@ class FusionNode(Node):
         max_wait = float(p("max_wait_s", 0.5).value)
         max_frames = int(p("max_frames", 30).value)
 
+        self.tf_max_age = float(p("tf_max_latest_age_s", 0.1).value)
+
         sizes, entries = load_class_sizes()
         self.config = FusionConfig(
             class_sizes=sizes, zone=load_zone(), crane_mask=load_crane_mask(),
@@ -117,8 +128,7 @@ class FusionNode(Node):
         self.tf_listener = tf2_ros.TransformListener(self.tf_buffer, self)
         self.K = None
         self.image_wh = None
-        self.camera = None
-        self.lidar_pose = None
+        self.tf_counts = {EXACT: 0, LATEST: 0, "no_tf": 0}
 
         qos = QoSProfile(history=HistoryPolicy.KEEP_LAST, depth=30,
                          reliability=ReliabilityPolicy.RELIABLE)
@@ -169,25 +179,29 @@ class FusionNode(Node):
         self.flush()
 
     # ---- calibration ----------------------------------------------------------
-    def calibration(self):
-        if self.camera is not None:
-            return True
+    def lookup(self, child, stamp):
+        stamped, kind = lookup_at(self.tf_buffer, self.world_frame, child,
+                                  stamp, self.tf_max_age)
+        self.tf_counts[kind] += 1
+        return pose_parts(stamped)
+
+    def calibration(self, frame):
+        """(camera, lidar_pose, FusionConfig) for one frame, or the reason
+        string ("no calibration": no camera_info yet; "no tf")."""
         if self.K is None:
-            return False
+            return "no calibration"
+        lidar_stamp = frame.lidar_stamp or frame.camera_stamp
         try:
-            def lookup(child):
-                tf = self.tf_buffer.lookup_transform(
-                    self.world_frame, child, Time()).transform
-                r, t = tf.rotation, tf.translation
-                return (r.x, r.y, r.z, r.w), (t.x, t.y, t.z)
-            cam = lookup(self.camera_frame)
-            lid = lookup(self.lidar_frame)
+            camera = Camera.from_tf(self.K, *self.image_wh,
+                                    *self.lookup(self.camera_frame,
+                                                 frame.camera_stamp))
+            lidar_pose = ReferencePose(*self.lookup(self.lidar_frame,
+                                                    lidar_stamp))
+            config = self.config
         except tf2_ros.TransformException:
-            return False
-        self.camera = Camera.from_tf(self.K, *self.image_wh, *cam)
-        self.lidar_pose = ReferencePose(*lid)
-        self.get_logger().info("calibration ready (camera_info + TF)")
-        return True
+            self.tf_counts["no_tf"] += 1
+            return "no tf"
+        return camera, lidar_pose, config
 
     # ---- fusion ---------------------------------------------------------------
     def flush(self):
@@ -198,17 +212,20 @@ class FusionNode(Node):
         start = time.perf_counter()
         objects, counts = [], {}
         if frame.status != "timeout":
-            if not self.calibration():
-                self.no_calibration += 1
-                frame.status, frame.reason = "timeout", "no calibration"
+            calib = self.calibration(frame)
+            if isinstance(calib, str):
+                if calib == "no calibration":
+                    self.no_calibration += 1
+                frame.status, frame.reason = "timeout", calib
             else:
+                camera, lidar_pose, config = calib
                 dets = frame.detections["detections"] if frame.detections \
                     else []
                 lidar = frame.objects["objects"] if frame.objects else []
                 points = frame.points or {}
                 ids = [o["id"] for o in lidar if o["id"] in points]
                 result = fuse_frame([points[i] for i in ids], ids, dets,
-                                    self.camera, self.lidar_pose, self.config)
+                                    camera, lidar_pose, config)
                 objects = [object_to_dict(o) for o in result.objects]
                 counts = result.counts
         fusion_ms = (time.perf_counter() - start) * 1e3
@@ -255,6 +272,7 @@ class FusionNode(Node):
         data = {"node": "fusion_node", "published": self.published,
                 "status_counts": self.assembler.counts,
                 "no_calibration": self.no_calibration,
+                "tf_lookups": self.tf_counts,
                 "times_ms": {k: summary(v) for k, v in self.times.items()}}
         self.get_logger().info(json.dumps(data))
         if self.stats_file:
