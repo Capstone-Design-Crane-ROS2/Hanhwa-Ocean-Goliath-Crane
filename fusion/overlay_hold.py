@@ -11,7 +11,10 @@ missing in the bag).
 
 OverlayHold.plan(frame, tracks) -> Plan, for one /fusion/objects frame:
   warmup  the first warmup_s (sensor time) after the start or a restart of
-          playback (camera stamp going backwards): image with "준비 중"
+          playback (camera stamp more than restart_back_s behind the newest
+          one; /fusion/objects is not strictly in stamp order: a frame that
+          waited for its other half comes after newer full frames):
+          image with "준비 중"
   keep    timeout frame: the previous drawn image is shown again, with a
           small note in the status lines
   draw    objects to draw; in a camera_only / lidar_only frame up to hold_s
@@ -61,9 +64,11 @@ class Plan:
 
 class OverlayHold:
 
-    def __init__(self, hold_s=0.5, warmup_s=2.0, box_iou_min=0.3):
+    def __init__(self, hold_s=0.5, warmup_s=2.0, box_iou_min=0.3,
+                 restart_back_s=1.0):
         self.hold_ns = int(hold_s * 1e9)
         self.warmup_ns = int(warmup_s * 1e9)
+        self.restart_back_ns = int(restart_back_s * 1e9)
         self.box_iou_min = float(box_iou_min)
         self.reset()
 
@@ -81,14 +86,17 @@ class OverlayHold:
 
     def plan(self, frame, tracks: Optional[Dict[int, Optional[int]]] = None):
         stamp = int(frame["camera_stamp_ns"])
-        if self.last_stamp is not None and stamp < self.last_stamp:
+        if self.last_stamp is not None and \
+                stamp < self.last_stamp - self.restart_back_ns:
             self.reset()                  # bag loop or new playback
         if self.first is None:
             self.first = stamp
-        self.last_stamp = stamp
+        late = self.last_stamp is not None and stamp < self.last_stamp
+        self.last_stamp = max(stamp, self.last_stamp or stamp)
         status = frame.get("status")
         objects = frame.get("objects") or []
-        if status == "full":
+        if status == "full" and not (late and self.memory_stamp is not None
+                                     and stamp < self.memory_stamp):
             self.memory = [(o, track_set(o, tracks)) for o in objects
                            if o.get("source") == "fused"]
             self.memory_stamp = stamp
@@ -97,7 +105,7 @@ class OverlayHold:
         if status == "timeout":
             return Plan("keep", note="timeout: previous image kept")
         if status == "full" or not self.memory or \
-                stamp - self.memory_stamp > self.hold_ns:
+                abs(stamp - self.memory_stamp) > self.hold_ns:
             return Plan("draw", list(objects))
         drawn = []
         for obj in objects:

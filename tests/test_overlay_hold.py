@@ -51,8 +51,20 @@ class OverlayHoldTest(unittest.TestCase):
         self.assertEqual(h.plan(frame(2000, "full", [WORKER])).kind, "draw")
 
     def test_restart_starts_warmup_again(self):
-        p = self.hold.plan(frame(100, "full", [WORKER]))   # stamp backwards
+        p = self.hold.plan(frame(900, "full", [WORKER]))   # 1.1 s backwards
         self.assertEqual(p.kind, "warmup")
+
+    def test_late_frame_is_not_a_restart(self):
+        # a frame that waited for its LiDAR half arrives after newer ones
+        self.hold.plan(frame(2133, "full", [WORKER]), {3: 5})
+        p = self.hold.plan(frame(2067, "camera_only", [obj("camera_only", [],
+                                                        [101, 99, 151, 249])]))
+        self.assertEqual(p.kind, "draw")
+        self.assertEqual(p.held, 1)
+        # an older full frame does not replace the newer memory
+        self.hold.plan(frame(2000, "full", [WORKER, TRUCK]), {3: 5})
+        p = self.hold.plan(frame(2200, "lidar_only", []), {})
+        self.assertEqual(p.held, 1)
 
     def test_lidar_only_same_track_is_held(self):
         # camera dropped: worker comes back as lidar_only UNKNOWN (track 5),
