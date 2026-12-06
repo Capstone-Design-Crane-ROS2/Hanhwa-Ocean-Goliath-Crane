@@ -18,7 +18,11 @@ User flow: choose a scene (or "다른 bag 폴더 열기…") -> 시작 -> 정지
      camera + fusion + overlay (simulation) and RViz with a per-run copy of
      config/rviz/crane_demo.rviz laid out for the screen;
   4. shows /risk/state (level, object, distance, time to collision) and the
-     playback position (risk state stamp within the bag's LiDAR stamps).
+     playback position (risk state stamp within the bag's LiDAR stamps);
+  5. the player gets -d 2 (waits 2 s after creating its publishers, also at
+     each loop restart), and demo/start_check.py warns in the status line
+     and the log when the start of the bag was still lost or the TF was
+     missing at the start ("..., 다시 시작을 권함").
 정지 / closing the window: SIGINT to ros2 launch (= Ctrl-C, every node
   stops itself), SIGTERM then SIGKILL to the process group if it hangs,
   then a check that nothing of the group is left.
@@ -56,6 +60,7 @@ from PyQt5.QtWidgets import (
 
 REPO = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(REPO / "fusion"))
+from start_check import StartCheck  # noqa: E402
 from risk_band import caption  # noqa: E402
 
 RUNTIME = REPO / "demo" / "runtime"        # per-run RViz copy (gitignored)
@@ -67,7 +72,15 @@ D1 = DATA / "캡스톤디자인2_ROSbag_20261009"
 D2 = DATA / "캡스톤디자인2_ROSbag_2차_20261122"
 DR = DATA / "캡스톤디자인2_ROSbag_실측_20261119"
 LOOP_DEFAULT_BELOW_S = 10.0   # bags shorter than this (real time) loop
-LOOP_GAP_HIDE_S = 2.0         # loop restart: stale_input shown after this
+# ros2 bag play -d: the player sleeps this long after creating its
+# publishers, before the first message (Humble rosbag2_transport player.cpp:
+# publishers in the constructor, sleep in play(); also before each loop).
+# Gives DDS discovery time: once in ~17 runs the first 1.5 s of scans were
+# lost without it (real near-pass bag, 2026-12-06; demo/start_check.py).
+PLAY_DELAY_S = 2.0
+# loop restart: the player's delay plus the restart gap; stale_input shown
+# only after this
+LOOP_GAP_HIDE_S = PLAY_DELAY_S + 2.0
 STOP_SIGINT_WAIT_S = 25.0     # then SIGTERM to the group
 STOP_SIGTERM_WAIT_S = 8.0     # then SIGKILL
 
@@ -647,8 +660,9 @@ class DemoWindow(QWidget):
 
     def status_text(self, kind, text):
         color = {"idle": "#9aa0a6", "busy": "#8ab4f8", "run": "#81c995",
-                 "error": "#f28b82"}[kind]
-        icon = {"idle": "●", "busy": "◌", "run": "▶", "error": "⚠"}[kind]
+                 "warn": "#fdd663", "error": "#f28b82"}[kind]
+        icon = {"idle": "●", "busy": "◌", "run": "▶", "warn": "⚠",
+                "error": "⚠"}[kind]
         self.status.setText(f"<span style='color:{color}'>{icon} {text}</span>")
         self.status_kind = kind
         self.write_log(f"[창] 상태: {text}")
@@ -831,7 +845,7 @@ class DemoWindow(QWidget):
             f"enable_fusion:={str(fusion).lower()}",
             f"enable_overlay:={str(fusion).lower()}",
         ]
-        play_args = []
+        play_args = ["-d", f"{PLAY_DELAY_S:g}"]
         if real:
             args += REAL_LAUNCH_ARGS[:3]
             play_args += REAL_LAUNCH_ARGS[3].split(":=", 1)[1].split()
@@ -840,8 +854,7 @@ class DemoWindow(QWidget):
             args += [f"camera_python:={CAMERA_PYTHON}", "bag_delay_s:=15.0"]
         if loop:
             play_args.append("--loop")
-        if play_args:
-            args.append("bag_play_args:=" + " ".join(play_args))
+        args.append("bag_play_args:=" + " ".join(play_args))
         if self.rviz.isChecked():
             cfg = RUNTIME / "crane_safety_demo.rviz"
             self.layout_windows(cfg, real)
@@ -878,6 +891,8 @@ class DemoWindow(QWidget):
         self.status_text("busy", f"준비 중: 인식 프로그램을 켜는 중 ({wait})")
         self.got_state = False
         self.bag_done = False
+        self.start_check = StartCheck(self.bag.first_ns)
+        self.start_notices = []
         self.shown = None
         self.last_frac = 0.0
         self.stale_since = None
@@ -932,6 +947,15 @@ class DemoWindow(QWidget):
         if self.phase not in ("launching", "running") or self.bag_done:
             return
         rec = self.run_record
+        notices = self.start_check.feed(state)
+        if notices:
+            # Start of the bag lost (rare DDS discovery delay) or no TF at
+            # the start: tell the presenter to restart the scene.
+            self.start_notices += notices
+            rec.setdefault("start_notices", []).extend(notices)
+            for text in notices:
+                self.write_log(f"[창] 시작 확인: {text}")
+            self.status_text("warn", " / ".join(self.start_notices))
         fault = (state.get("fault") or {}).get("reason")
         if fault and not self.got_state:
             # Before the first result: no_input (waiting for the first
@@ -1060,7 +1084,12 @@ class DemoWindow(QWidget):
             self.finish_record("error")
         elif how == "ended":
             self.set_idle_level("재생이 끝났습니다")
-            self.status_text("idle", "재생이 끝났습니다. 다시 보려면 시작을 누르세요.")
+            if getattr(self, "start_notices", None):
+                self.status_text("warn", "재생이 끝났습니다. "
+                                 + " / ".join(self.start_notices))
+            else:
+                self.status_text("idle",
+                                 "재생이 끝났습니다. 다시 보려면 시작을 누르세요.")
             self.set_progress(1.0, self.bag.sensor_s * self.bag.realtime_rate
                               / self.rate.value())
             self.finish_record("ended")
