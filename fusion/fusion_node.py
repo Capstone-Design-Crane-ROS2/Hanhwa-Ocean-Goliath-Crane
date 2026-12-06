@@ -31,8 +31,9 @@ config/system/<dataset>.yaml), moved with the crane pose at the LiDAR stamp
 when its crane.motion_source is "tf"; empty = the fixed 1st dataset values
 of config/fusion/zone.yaml and crane_mask.yaml (standalone runs).
 
-Parameters: system_params_file (""), tuning_file, tf_max_latest_age_s
-(0.1), conf, max_wait_s, max_frames, world_frame, camera_frame, lidar_frame,
+Parameters: system_params_file (""), class_sizes_file
+(config/fusion/class_sizes.yaml), tuning_file, tf_max_latest_age_s (0.1),
+conf, max_wait_s, max_frames, world_frame, camera_frame, lidar_frame,
 stats_file.
 
 Run (system python3, ROS_DOMAIN_ID=11):
@@ -61,7 +62,7 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "fusion"))
 sys.path.insert(0, str(ROOT / "lidar"))
 
-from correction import load_class_sizes  # noqa: E402
+from correction import DEFAULT_SIZES, load_class_sizes  # noqa: E402
 from detections import decode_frame  # noqa: E402
 from frame_sync import FrameAssembler  # noqa: E402
 from fusion_core import (  # noqa: E402
@@ -119,12 +120,13 @@ class FusionNode(Node):
         max_frames = int(p("max_frames", 30).value)
 
         self.tf_max_age = float(p("tf_max_latest_age_s", 0.1).value)
+        sizes_file = p("class_sizes_file", str(DEFAULT_SIZES)).value
         system_file = p("system_params_file", "").value
         self.site = (Site.from_system_params(system_file) if system_file
                      else Site.legacy())
         static = None if self.site.moving else self.site.at()
 
-        sizes, entries = load_class_sizes()
+        sizes, entries = load_class_sizes(sizes_file)
         self.config = FusionConfig(
             class_sizes=sizes,
             zone=static.zone if static else None,
@@ -166,7 +168,7 @@ class FusionNode(Node):
         self.no_calibration = 0
         self.get_logger().info(
             f"fusion node started, conf {self.conf}, max_wait {max_wait}s, "
-            f"{self.site.describe()}")
+            f"class sizes {sizes_file}, {self.site.describe()}")
 
     # ---- inputs ---------------------------------------------------------------
     def on_info(self, msg):

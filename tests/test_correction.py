@@ -33,7 +33,9 @@ class SizesTest(unittest.TestCase):
 
     def test_load_config(self):
         sizes, entries = load_class_sizes()
-        self.assertEqual(len(sizes), 22)
+        self.assertEqual(len(sizes), 23)          # 22 + large_vehicle (v3)
+        self.assertEqual(sizes["large_vehicle"], (9.14, 2.70, 3.33))
+        self.assertEqual(entries["large_vehicle"]["source"], "GT")
         self.assertEqual(sizes["telehandler"], (11.0, 6.83, 9.19))
         self.assertEqual(entries["telehandler"]["reference_catalog"],
                          [12.83, 10.75, 9.19])

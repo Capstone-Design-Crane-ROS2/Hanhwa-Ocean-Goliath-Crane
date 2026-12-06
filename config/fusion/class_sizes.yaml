@@ -53,3 +53,12 @@ classes:
   cargo_pile:            {size: [3.52, 3.09, 2.03], source: catalog, gt_size: [3.52, 3.09, 2.03]}
   palletized_wood_crate: {size: [1.21, 1.21, 1.20], source: catalog, gt_size: [1.21, 1.21, 1.20]}
   wood_crate:            {size: [2.41, 1.21, 1.10], source: catalog, gt_size: [2.41, 1.21, 1.10]}
+  large_vehicle:
+    size: [9.14, 2.70, 3.33]
+    source: GT
+    note: >-
+      YOLO v3 class (model-v3-20261129) for the 2nd dataset's large
+      vehicles. Per-dimension maximum of the 2nd dataset gt.json
+      box_corners_world sizes: bus 9.14 x 2.69 x 3.22, fire_pumper
+      8.78 x 2.70 x 3.33, minibus 7.11 x 2.10 x 2.80 (no gt_size: not one
+      asset).
