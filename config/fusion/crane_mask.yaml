@@ -1,0 +1,38 @@
+# Crane self-structure mask (fusion-crane-mask-v1), world frame, metres.
+#
+# LiDAR-only objects whose points lie mostly inside one of these boxes are the
+# crane itself and are never reported as UNKNOWN.
+#
+# Measured 2026-11-08 from the LiDAR cache (team preprocessing + height band,
+# Euclidean 0.6 m): the first and last MEASURING frame of all 35 bags
+# (70 frames). Three clusters appeared in 70/70 frames:
+#   main   x 392.92..395.53, y -1.99..2.13, z 5.48..6.60  (~246 pts, 2.65 m
+#          behind the sensor; the team report's "crane structure, id 0")
+#   small  x 391.18..391.24, y -1.50..-1.11, z 6.80..7.13 (~7 pts)
+#   small  x 391.18..391.24, y  1.40..1.59,  z 6.82..7.04 (~5 pts)
+# Boxes below add a 0.3 m margin. Sensor (OS1_A) is at world
+# (396.88, 0.05, 5.67), 2.0 m behind the crane front face (world x 398.88).
+#
+# All three lie behind the crane front (eval x < 0), so the current zone
+# (eval x >= 0) already excludes them; the mask keeps them out if the zone
+# changes.
+#
+# front_left (added 2026-11-09, user decision): a fixed cluster just in front
+# of the crane, left of the camera view (eval x 0.43..1.82, y -13.89..-11.17,
+# z 0.09..2.17; world x 399.315..400.709, y -13.841..-11.115). Found in
+# 350/350 sampled frames (35 bags x 10), 262-296 points; frame-to-frame
+# spread of its extent < 0.08 m. It is outside the camera field of view, so
+# LiDAR is the only sensor there: the box follows the measured points with a
+# 0.15 m margin (limit 0.2 m) and is 1.69 x 3.03 x 2.38 m.
+# CAUTION: the data has no crane motion, so it cannot be told whether this
+# (or any box here) is attached to the crane (moves with it) or a fixed site
+# structure. If it is fixed, the mask is valid only at this crane position.
+
+schema: fusion-crane-mask-v1
+frame: world
+min_inside_ratio: 0.5
+boxes:
+  - {name: crane_main,   min: [392.62, -2.29, 5.18], max: [395.83, 2.43, 6.90]}
+  - {name: crane_small_r, min: [390.88, -1.80, 6.50], max: [391.54, -0.81, 7.43]}
+  - {name: crane_small_l, min: [390.88, 1.10, 6.52], max: [391.54, 1.89, 7.34]}
+  - {name: front_left,   min: [399.165, -13.991, -0.061], max: [400.859, -10.965, 2.318]}
