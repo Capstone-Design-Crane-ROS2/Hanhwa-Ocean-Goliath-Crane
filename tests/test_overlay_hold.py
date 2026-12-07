@@ -50,9 +50,12 @@ class OverlayHoldTest(unittest.TestCase):
         self.assertEqual(h.plan(frame(1933, "full", [WORKER])).kind, "warmup")
         self.assertEqual(h.plan(frame(2000, "full", [WORKER])).kind, "draw")
 
-    def test_restart_starts_warmup_again(self):
-        p = self.hold.plan(frame(900, "full", [WORKER]))   # 1.1 s backwards
-        self.assertEqual(p.kind, "warmup")
+    def test_loop_clears_held_without_new_warmup(self):
+        # bag loop: 1.1 s backwards -> no "준비 중" again, old objects gone
+        p = self.hold.plan(frame(900, "lidar_only", [obj("lidar_only", [2])]),
+                           {2: 5})
+        self.assertEqual(p.kind, "draw")
+        self.assertEqual(p.held, 0)
 
     def test_late_frame_is_not_a_restart(self):
         # a frame that waited for its LiDAR half arrives after newer ones

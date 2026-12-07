@@ -10,11 +10,16 @@ frames, most of them in the first 1.5 s and at 7 frames whose scan is
 missing in the bag).
 
 OverlayHold.plan(frame, tracks) -> Plan, for one /fusion/objects frame:
-  warmup  the first warmup_s (sensor time) after the start or a restart of
-          playback (camera stamp more than restart_back_s behind the newest
-          one; /fusion/objects is not strictly in stamp order: a frame that
-          waited for its other half comes after newer full frames):
-          image with "준비 중"
+  warmup  the first warmup_s (sensor time) after the node's first frame:
+          image with "준비 중". The demo window starts a new launch (new
+          node) for every playback, so this is the start of playback.
+          A bag loop inside one playback (camera stamp more than
+          restart_back_s behind the newest one; /fusion/objects is not
+          strictly in stamp order: a frame that waited for its other half
+          comes after newer full frames) only clears the held objects, with
+          no new warm-up: the warning scene (cap02 row sweep) is 3.9 s of
+          sensor time and loops about every 1.5 s, and a warm-up on every
+          loop showed "준비 중" on 53 % of its images (2026-12-07).
   keep    timeout frame: the previous drawn image is shown again, with a
           small note in the status lines
   draw    objects to draw; in a camera_only / lidar_only frame up to hold_s
@@ -88,7 +93,8 @@ class OverlayHold:
         stamp = int(frame["camera_stamp_ns"])
         if self.last_stamp is not None and \
                 stamp < self.last_stamp - self.restart_back_ns:
-            self.reset()                  # bag loop or new playback
+            self.reset()                  # bag loop: no new warm-up
+            self.first = stamp - self.warmup_ns
         if self.first is None:
             self.first = stamp
         late = self.last_stamp is not None and stamp < self.last_stamp
