@@ -56,6 +56,11 @@ class OverlayHoldTest(unittest.TestCase):
                            {2: 5})
         self.assertEqual(p.kind, "draw")
         self.assertEqual(p.held, 0)
+        # a late frame of the old loop end, then the new loop goes on
+        self.assertEqual(self.hold.plan(frame(2050, "full", [WORKER])).kind,
+                         "draw")
+        self.assertEqual(self.hold.plan(frame(800, "full", [WORKER])).kind,
+                         "draw")
 
     def test_late_frame_is_not_a_restart(self):
         # a frame that waited for its LiDAR half arrives after newer ones

@@ -75,6 +75,7 @@ class OverlayHold:
         self.warmup_ns = int(warmup_s * 1e9)
         self.restart_back_ns = int(restart_back_s * 1e9)
         self.box_iou_min = float(box_iou_min)
+        self.warm = False         # warm-up over: never shown again
         self.reset()
 
     def reset(self):
@@ -94,7 +95,6 @@ class OverlayHold:
         if self.last_stamp is not None and \
                 stamp < self.last_stamp - self.restart_back_ns:
             self.reset()                  # bag loop: no new warm-up
-            self.first = stamp - self.warmup_ns
         if self.first is None:
             self.first = stamp
         late = self.last_stamp is not None and stamp < self.last_stamp
@@ -106,8 +106,10 @@ class OverlayHold:
             self.memory = [(o, track_set(o, tracks)) for o in objects
                            if o.get("source") == "fused"]
             self.memory_stamp = stamp
-        if stamp - self.first < self.warmup_ns:
-            return Plan("warmup", note="warmup")
+        if not self.warm:
+            if stamp - self.first < self.warmup_ns:
+                return Plan("warmup", note="warmup")
+            self.warm = True      # late frames after this are not warm-up
         if status == "timeout":
             return Plan("keep", note="timeout: previous image kept")
         if status == "full" or not self.memory or \
