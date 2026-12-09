@@ -468,9 +468,10 @@ class LaunchRun(QObject):
 
 
 # ---- RViz layout -------------------------------------------------------------
-def dock_state(width, height, image_height):
+def dock_state(width, height, image_width):
     """QMainWindow state for RViz: Displays panel hidden, the image dock in
-    the top area image_height px high (None: no image dock)."""
+    the left area image_width px wide, 3D view on the right (None: no image
+    dock)."""
     win = QMainWindow()
     win.setAttribute(Qt.WA_DontShowOnScreen)
     win.setCentralWidget(QWidget())
@@ -480,17 +481,17 @@ def dock_state(width, height, image_height):
     displays.setObjectName("Displays")
     win.addDockWidget(Qt.LeftDockWidgetArea, displays)
     image = None
-    if image_height:
+    if image_width:
         image = QDockWidget(IMAGE_DOCK)
         image.setObjectName(IMAGE_DOCK)
         image.setWidget(QWidget())
-        win.addDockWidget(Qt.TopDockWidgetArea, image)
+        win.addDockWidget(Qt.LeftDockWidgetArea, image)
     win.resize(width, height)
     win.show()
     displays.hide()
     QApplication.processEvents()
     if image is not None:
-        win.resizeDocks([image], [image_height], Qt.Vertical)
+        win.resizeDocks([image], [image_width], Qt.Horizontal)
         QApplication.processEvents()
     state = bytes(win.saveState()).hex()
     win.close()
@@ -501,7 +502,7 @@ def dock_state(width, height, image_height):
 def write_rviz_config(path, x, y, width, height, real):
     cfg = yaml.safe_load(RVIZ_TEMPLATE.read_text())
     vm = cfg["Visualization Manager"]
-    image_height = None
+    image_width = None
     if real:
         # Real recording: no crane frame and no camera overlay. View from
         # behind the sensor (world origin) towards the virtual front (x=2).
@@ -520,13 +521,13 @@ def write_rviz_config(path, x, y, width, height, real):
                      "Focal Point": {"X": 10.0, "Y": 0.0, "Z": 0.0},
                      "Yaw": 3.14, "Pitch": 0.62})
     else:
-        image_height = int((height - 90) * 0.5)   # menu, tool and status bars
+        image_width = int(width * 0.5)   # camera left, 3D view right
     cfg["Window Geometry"] = {
         "Displays": {"collapsed": False},
-        **({IMAGE_DOCK: {"collapsed": False}} if image_height else {}),
+        **({IMAGE_DOCK: {"collapsed": False}} if image_width else {}),
         "Height": height, "Width": width, "X": x, "Y": y,
         "Hide Left Dock": False, "Hide Right Dock": True,
-        "QMainWindow State": dock_state(width, height, image_height),
+        "QMainWindow State": dock_state(width, height, image_width),
     }
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text("# Written by demo/crane_demo.py for one run "
