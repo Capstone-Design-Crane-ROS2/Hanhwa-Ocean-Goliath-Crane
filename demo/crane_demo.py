@@ -156,7 +156,7 @@ DEMO_BAGS = [
             / "capstone_b2_12_crane_dartout_s00_static_run01"),
     DemoBag("작업자 바로 앞 (경고)", "작업자가 크레인 앞 1 m에 서 있음",
             D1 / "S2_거리스윕_3명" / "cap02_row_sweep_3p_1_50_s00_x001.0m_run01"),
-    DemoBag("실측 · LiDAR만 · 근접 통과 (정상 → 경고)", "실제 녹화: 2명이 센서 바로 앞을 지나감 "
+    DemoBag("실측 · LiDAR만 · 근접 통과 (주의 → 경고 → 주의)", "실제 녹화: 2명이 센서 바로 앞을 지나감 "
             "(크레인 없음, 가상 앞면)",
             DR / "S09_근접통과_2명_나란히걷기"
             / "real_20261119_150530_s09_near_pass_pair_walk"),
@@ -309,9 +309,11 @@ class Preread(QThread):
         self.cancel = False
 
     def run(self):
-        total = sum(f.stat().st_size for f in self.files) or 1
         got, start, last_emit = 0, time.monotonic(), 0.0
         try:
+            # stat inside try: a disk unplugged after the scene was chosen
+            # must end with done, not kill the thread (window stuck)
+            total = sum(f.stat().st_size for f in self.files) or 1
             for f in self.files:
                 with open(f, "rb", buffering=0) as fh:
                     while not self.cancel:
@@ -327,7 +329,7 @@ class Preread(QThread):
                                                (total - got) / speed)
                 if self.cancel:
                     break
-        except OSError as exc:
+        except Exception as exc:   # always answer with done
             self.done.emit(False, f"bag을 읽지 못했습니다: {exc}",
                            time.monotonic() - start)
             return
@@ -444,7 +446,8 @@ class LaunchRun(QObject):
         super().__init__()
         self.proc = subprocess.Popen(
             cmd, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
-            stderr=subprocess.STDOUT, text=True, bufsize=1, env=env,
+            stderr=subprocess.STDOUT, text=True, encoding="utf-8",
+            errors="replace", bufsize=1, env=env,
             cwd=str(REPO), start_new_session=True, preexec_fn=_child_setup)
         self.pgid = self.proc.pid
         threading.Thread(target=self._read, daemon=True).start()
@@ -1031,6 +1034,12 @@ class DemoWindow(QWidget):
         if "Caught exception in launch" in text:
             self.fail("실행 설정 오류: " + text.split("traceback):", 1)[-1]
                       .strip())
+        elif ("process has died" in text and self.bag_done
+              and not text.startswith("[ERROR] [bag_play")):
+            # bag ended: launch is shutting every node down; a node that
+            # exits non-zero now is not a failure of the run
+            self.write_log("[창] bag이 끝난 뒤의 종료 중 노드 종료 코드는 "
+                           "오류로 보지 않습니다.")
         elif "process has died" in text and self.phase in ("launching",
                                                           "running"):
             name = text.split("]")[1].lstrip(" [").rsplit("-", 1)[0]
@@ -1112,6 +1121,10 @@ class DemoWindow(QWidget):
         self.stop(keep_status=True)
 
     def on_exit(self, rc):
+        if self.run is None or self.sender() is not self.run:
+            # poll_stop already finished this run (or it is an older run)
+            self.write_log(f"[창] ros2 launch 종료 (코드 {rc}, 정리 끝난 뒤 도착)")
+            return
         rec = self.run_record
         stopping = self.phase == "stopping"
         self.write_log(f"[창] ros2 launch 종료 (코드 {rc})")
