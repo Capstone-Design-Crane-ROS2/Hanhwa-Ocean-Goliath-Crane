@@ -33,6 +33,11 @@ lidar_merge_360:
     # frame within tolerance_ms (2 ms) of the scan stamp.
     scan_offsets: [0]
     camera_trigger: false
+    # /lidar/merge_sync for the fusion: the camera (~22 Hz) and LiDAR are not
+    # synchronised, so pair each scan with the camera frame within 22 ms
+    # (half a camera period) instead of 2 ms: 385 of 523 scans of the
+    # near-pass bag paired (2 ms: about 8 %). Scans are published either way.
+    tolerance_ms: 22.0
     log_skips: false
 
 lidar_roi_node:

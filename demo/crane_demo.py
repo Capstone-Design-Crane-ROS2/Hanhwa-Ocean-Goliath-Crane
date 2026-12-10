@@ -39,8 +39,9 @@ Logs: ~/capstone_rt/demo_logs/<session>_window.log (window log and status
   then a check that nothing of the group is left.
 
 The dataset (1차 / 2차 simulation, 실측) follows from the bag; the "데이터"
-box overrides it. 실측 runs LiDAR only (camera, fusion and overlay off),
-with the topic remaps and world TF of tools/run_real_bags.sh.
+box overrides it. 실측 runs with the topic remaps and world TF of
+tools/run_real_bags.sh; from an SSD/RAM copy also with camera recognition,
+fusion and overlay (camera_A / OS1_A aliases, camera_info), else LiDAR only.
 
 Test hooks (not needed for the demo): --test-script FILE runs the steps in
 the JSON file (select / start / wait / shot / stop / close), --test-report
@@ -48,6 +49,7 @@ FILE writes what happened in each run; --log-file FILE copies the log.
 """
 
 import argparse
+import copy
 import ctypes
 import json
 import math
@@ -86,6 +88,7 @@ IMAGE_DOCK = "카메라 영상 + 위험 단계"     # Image display name in the 
 SIM_IMAGE_DOCK = "카메라 영상 (인식 결과)"   # shown name, simulation
 REAL_IMAGE_DOCK = "카메라 영상 (실측 원본)"   # real recording, raw camera
 REAL_IMAGE_TOPIC = "/camera/camera/color/image_raw"   # remapped to /rgb
+REAL_INFO_TOPIC = "/camera/camera/color/camera_info"   # -> /camera_info
 CAMERA_PYTHON = Path.home() / "venv_camera" / "bin" / "python"
 DATA = Path("/srv/capstone_data")
 D1 = DATA / "캡스톤디자인2_ROSbag_20261009"
@@ -145,9 +148,15 @@ DATASETS = {
 REAL_LAUNCH_ARGS = [
     "bag_topics:=/livox/points /tf_static",
     "bag_remaps:=/livox/points:=/point_cloud_A "
-    "/camera/camera/color/image_raw:=/rgb",
+    "/camera/camera/color/image_raw:=/rgb "
+    "/camera/camera/color/camera_info:=/camera_info",
+    # world -> camera_link (ground plane, see the YAML); then the names the
+    # fusion uses: camera_A (x right, y up, looking along -z = the optical
+    # frame turned 180 deg about x) and OS1_A (= livox_frame)
     "static_tf:=-0.035717 0.021043 2.846782 0.018209 0.24351 -0.023934 "
-    "0.969432 world camera_link",
+    "0.969432 world camera_link;"
+    "0 0 0 1 0 0 0 camera_color_optical_frame camera_A;"
+    "0 0 0 0 0 0 1 livox_frame OS1_A",
     "bag_play_args:=--wait-for-all-acked 2000",
 ]
 
@@ -917,6 +926,10 @@ MARKER_NAMESPACES = {
 CAMERA_VIEW = {False: ("camera_A", 0.013, 0.513, 5.45, 90.5),      # sim
                True: ("camera_link", -0.043, 0.493, 2.85, 70.6)}   # real
 RVIZ_VFOV = 45.0     # RViz 3D view, fixed
+# the 3D view shows this many times the video's width (user 12/10: objects
+# looked too big at 1.0, the view was too close)
+VIEW_ZOOM_OUT = 1.6
+STAGGER_S = 1.0      # launch stagger_s (see the launch file)
 
 
 def camera_view(real, aspect):
@@ -926,7 +939,7 @@ def camera_view(real, aspect):
     frame, yaw, pitch, height, hfov = CAMERA_VIEW[bool(real)]
     axis = height / math.sin(pitch)            # to the ground along the axis
     rviz_h = math.atan(math.tan(math.radians(RVIZ_VFOV) / 2) * aspect)
-    back = axis * max(0.0, math.tan(math.radians(hfov) / 2)
+    back = axis * max(0.0, VIEW_ZOOM_OUT * math.tan(math.radians(hfov) / 2)
                       / math.tan(rviz_h) - 1.0)
     fx = math.cos(pitch) * math.cos(yaw)
     fy = math.cos(pitch) * math.sin(yaw)
@@ -939,24 +952,28 @@ def camera_view(real, aspect):
             "Value": "FPS (rviz_default_plugins)"}
 
 
-def clean_3d(vm, real=False, aspect=1.0):
+def clean_3d(vm, real=False, aspect=1.0, view_real=None):
+    """real: no fusion labels (risk labels instead); view_real: which
+    camera the 3D view copies (default = real)."""
     for d in vm["Displays"]:
         topic = (d.get("Topic") or {}).get("Value")
         if d["Class"].endswith("/MarkerArray") and topic in MARKER_NAMESPACES:
             d["Namespaces"] = dict(MARKER_NAMESPACES[topic])
             if real and topic == "/risk/markers":   # no fusion labels there
                 d["Namespaces"]["risk_object_label"] = True
-    vm["Views"]["Current"] = camera_view(real, aspect)
+    vm["Views"]["Current"] = camera_view(real if view_real is None
+                                         else view_real, aspect)
 
 
-def write_rviz_config(path, x, y, width, height, real, real_video=False):
+def write_rviz_config(path, x, y, width, height, real, real_video=False,
+                      fused=False):
     """real_video: the real recording's raw camera (/rgb) is played, show it
     in the image dock (no detections drawn on it)."""
     cfg = yaml.safe_load(RVIZ_TEMPLATE.read_text())
     vm = cfg["Visualization Manager"]
     image_width = None
     dock_name = IMAGE_DOCK
-    if not real:   # the risk level is in the banner now, not in the image
+    if not real or fused:   # recognition result in the image
         for d in vm["Displays"]:
             if d["Class"].endswith("/Image") and d.get("Name") == IMAGE_DOCK:
                 d["Name"] = dock_name = SIM_IMAGE_DOCK
@@ -964,9 +981,12 @@ def write_rviz_config(path, x, y, width, height, real, real_video=False):
         # Real recording: no crane frame and no camera overlay. View from
         # behind the sensor (world origin) towards the virtual front (x=2).
         images = [d for d in vm["Displays"] if d["Class"].endswith("/Image")]
-        vm["Displays"] = [d for d in vm["Displays"]
-                          if not d["Class"].endswith("/Image")]
-        if real_video and images:
+        if not fused:
+            vm["Displays"] = [d for d in vm["Displays"]
+                              if not d["Class"].endswith("/Image")]
+        else:                  # camera + fusion on: like the simulation
+            image_width = int(width * 0.5)
+        if real_video and images and not fused:
             raw = images[0]
             raw["Name"] = dock_name = REAL_IMAGE_DOCK
             raw["Topic"]["Value"] = "/rgb"
@@ -975,6 +995,17 @@ def write_rviz_config(path, x, y, width, height, real, real_video=False):
         for d in vm["Displays"]:   # background cloud: off in the template
             if d.get("Name", "").startswith("Preprocessed"):
                 d["Enabled"] = d["Value"] = True
+        # no fusion on real data, so /fusion/markers stays empty: show the
+        # LiDAR object boxes instead (labels come from /risk/markers)
+        fusion = [d for d in vm["Displays"]
+                  if (d.get("Topic") or {}).get("Value") == "/fusion/markers"]
+        if fusion and not fused:
+            boxes = copy.deepcopy(fusion[0])
+            boxes["Name"] = "LiDAR objects (/lidar/objects/markers)"
+            boxes["Topic"]["Value"] = "/lidar/objects/markers"
+            boxes["Namespaces"] = {"object_box": True, "object_label": False,
+                                   "object_velocity": False}
+            vm["Displays"][vm["Displays"].index(fusion[0])] = boxes
         for d in vm["Displays"]:
             if d["Class"].endswith("/Grid"):
                 d["Reference Frame"] = "<Fixed Frame>"
@@ -987,7 +1018,8 @@ def write_rviz_config(path, x, y, width, height, real, real_video=False):
     else:
         image_width = int(width * 0.5)   # camera left, 3D view right
     view_w = width - (image_width or 0)
-    clean_3d(vm, real, max(0.3, view_w / max(1, height - 150)))
+    clean_3d(vm, real and not fused, max(0.3, view_w / max(1, height - 150)),
+             view_real=real)
     cfg["Window Geometry"] = {
         "Displays": {"collapsed": False},
         **({dock_name: {"collapsed": False}} if image_width else {}),
@@ -1400,8 +1432,14 @@ class DemoWindow(QWidget):
                 proc.kill()
         self.write_log("[창] 시스템 상태 기록 끝")
 
+    def camera_allowed(self):
+        """Camera recognition and fusion: always in the simulation; on real
+        data when its images can be played (SSD / RAM copy, real_video)."""
+        return self.bag is not None and (not self.is_real()
+                                         or self.real_video())
+
     def _camera_toggled(self, on):
-        self.fusion.setEnabled(on and not self.is_real())
+        self.fusion.setEnabled(on and self.camera_allowed())
         if not on:
             self.fusion.setChecked(False)
 
@@ -1621,15 +1659,15 @@ class DemoWindow(QWidget):
         self.rate.setValue(self.bag.realtime_rate)
         self.rate_note.setText(f"실시간 = {self.bag.realtime_rate:.2f}")
         self.loop.setChecked(self.bag.sensor_s * 1.0 < LOOP_DEFAULT_BELOW_S)
-        self.camera.setEnabled(not real)
-        self.camera.setChecked(not real)
-        self.fusion.setChecked(not real)
-        self.fusion.setEnabled(not real)
+        cam = self.camera_allowed()
+        self.camera.setEnabled(cam)
+        self.camera.setChecked(cam)
+        self.fusion.setChecked(cam)
+        self.fusion.setEnabled(cam)
         if not real:
             self.adv_note.setText("")
-        elif self.real_video():       # SSD copy: raw video is shown too
-            self.adv_note.setText("실측 데이터는 LiDAR로만 인식합니다 "
-                                  "(카메라 인식·퓨전 끔, 원본 영상은 표시).")
+        elif cam:       # SSD/RAM copy: camera recognition + fusion too
+            self.adv_note.setText("실측 데이터도 카메라 인식·퓨전을 켭니다.")
         else:
             self.adv_note.setText("실측 데이터는 LiDAR만 실행합니다 "
                                   "(카메라·퓨전·영상 표시 끔).")
@@ -1745,7 +1783,8 @@ class DemoWindow(QWidget):
     def launch_command(self):
         ds = self.dataset()
         real = ds.real
-        camera = self.camera.isChecked() and not real
+        # 실측: camera + fusion when its images can be played (SSD/RAM copy)
+        camera = self.camera.isChecked() and (not real or self.real_video())
         fusion = self.fusion.isChecked() and camera
         loop = self.loop.isChecked()
         args = [
@@ -1772,10 +1811,14 @@ class DemoWindow(QWidget):
         if real:
             topics = REAL_LAUNCH_ARGS[0]
             if real_video:
-                topics += " " + REAL_IMAGE_TOPIC
+                topics += f" {REAL_IMAGE_TOPIC} {REAL_INFO_TOPIC}"
             args += [topics] + REAL_LAUNCH_ARGS[1:3]
             play_args += REAL_LAUNCH_ARGS[3].split(":=", 1)[1].split()
-            args.append("bag_delay_s:=8.0")
+            if camera:
+                args += [f"camera_python:={CAMERA_PYTHON}",
+                         "bag_delay_s:=15.0"]
+            else:
+                args.append("bag_delay_s:=8.0")
         elif camera:
             args += [f"camera_python:={CAMERA_PYTHON}", "bag_delay_s:=15.0"]
         if loop:
@@ -1788,12 +1831,16 @@ class DemoWindow(QWidget):
         for old in RUNTIME.glob("bag_ready_*"):
             old.unlink(missing_ok=True)
         self.ready_file = RUNTIME / f"bag_ready_{self.session}"
-        self.ready_wait_camera = camera and not real
+        self.ready_wait_camera = camera
         self.ready_t0 = None
         args.append(f"bag_ready_file:={self.ready_file}")
+        # one program after another, not all in the same second: the NUC
+        # reset itself three times on 12/10 exactly when ~12 programs (two
+        # of them starting on the GPU) were launched at once
+        args.append(f"stagger_s:={STAGGER_S:g}")
         if self.rviz.isChecked():
             cfg = RUNTIME / "crane_safety_demo.rviz"
-            self.layout_windows(cfg, real, real_video)
+            self.layout_windows(cfg, real, real_video, fusion)
             args += ["rviz:=true", f"rviz_config:={cfg}"]
             if RVIZ_GPU.is_file() and os.access("/dev/dri/renderD128",
                                                  os.R_OK | os.W_OK):
@@ -1815,7 +1862,7 @@ class DemoWindow(QWidget):
         except ValueError:
             return False
 
-    def layout_windows(self, cfg, real, real_video=False):
+    def layout_windows(self, cfg, real, real_video=False, fused=False):
         """RViz (and the risk banner) in the screen left of the panel; the
         window itself is placed by set_landing()."""
         area = self.screen().availableGeometry()
@@ -1831,7 +1878,7 @@ class DemoWindow(QWidget):
                                   if self.bag_list.currentItem() else "")
         write_rviz_config(cfg, area.left(), area.top() + BANNER_H,
                           rviz_w, area.height() - frame_h - BANNER_H,
-                          real, real_video)
+                          real, real_video, fused)
 
     def launch(self):
         cmd = self.launch_command()
@@ -1844,7 +1891,7 @@ class DemoWindow(QWidget):
         self.phase = "launching"
         self.update_buttons()
         self.show_level("PREP", "준비 중", "인식 프로그램을 켜는 중")
-        wait = "약 5~10초" if self.camera.isChecked() and not self.is_real() \
+        wait = "약 5~10초" if self.camera.isChecked() \
             else "몇 초"
         self.status_text("busy", f"준비 중: 인식 프로그램을 켜는 중 ({wait})")
         self.got_state = False
@@ -1867,14 +1914,16 @@ class DemoWindow(QWidget):
         self.run.exited.connect(self.on_exit)
         # loading animation in the RViz camera panel until the first frame
         real = self.is_real()
-        topic = ("/rgb" if self.real_video() else None) if real else \
-            ("/fusion/overlay" if self.fusion.isChecked()
-             and self.camera.isChecked() else None)
+        if self.fusion.isChecked() and self.camera.isChecked():
+            topic = "/fusion/overlay"
+        else:
+            topic = "/rgb" if real and self.real_video() else None
         if topic and self.rviz.isChecked():
             self.loading.start(topic)
 
     # ---- running ---------------------------------------------------------------
-    READY_MIN_S = 3.0   # RViz and the LiDAR nodes subscribe within this
+    # RViz starts 5 x STAGGER_S after launch; playback waits for it
+    READY_MIN_S = 5.0 * STAGGER_S + 1.5
 
     def check_ready(self, text=""):
         """Create the ready file (playback starts) once every node is up:

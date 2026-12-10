@@ -117,6 +117,9 @@ ARGS = [
      "(the demo window creates it when the nodes are ready); bag_delay_s "
      "is then the longest wait; empty = always wait bag_delay_s"),
     ("exit_on_bag_end", "false", "shut everything down after playback"),
+    ("stagger_s", "0", "start the processes one after another instead of "
+     "all at once (seconds scale: LiDAR nodes 0-1.2, risk 1.5, camera 2, "
+     "fusion 3, overlay 3.5, RViz 5 times this); 0 = all at once"),
     ("rviz", "false", "start RViz2"),
     ("rviz_prefix", "", "command put before rviz2, e.g. a VirtualGL wrapper "
      "to draw on the GPU from a remote desktop; empty = none"),
@@ -176,6 +179,14 @@ def _setup(context):
         cmd = [interpreter, path] + (["--ros-args"] + args if args else [])
         return process(name, cmd)
 
+    stagger = float(get("stagger_s"))
+
+    def later(action, t):
+        """action started t * stagger_s seconds after launch."""
+        if stagger <= 0 or t <= 0:
+            return action
+        return TimerAction(period=t * stagger, actions=[action])
+
     actions = [LogInfo(msg=f"repo={repo} params={params or '(defaults)'} "
                            f"ROS_DOMAIN_ID={env['ROS_DOMAIN_ID']}")]
     for index, item in enumerate(
@@ -202,10 +213,13 @@ def _setup(context):
     if unknown:
         raise ValueError(f"unknown lidar_nodes {sorted(unknown)}; "
                          f"choose from {sorted(known)}")
+    started = 0
     for key, name, script, extra in LIDAR_NODES:
         if key in wanted:
-            actions.append(node(name, script, extra,
-                                params_files=[params] if params else []))
+            actions.append(later(node(name, script, extra,
+                                      params_files=[params] if params else []),
+                                 0.3 * started))
+            started += 1
 
     if _bool(get, "enable_risk"):
         risk_files = [_file(get("risk_params"), "risk_params")]
@@ -217,8 +231,8 @@ def _setup(context):
             key = item.split(":=", 1)[0]
             overrides += ["-p", item if key == "short_labels"
                           else f"risk.{item}"]
-        actions.append(node("risk_node", "risk/risk_node.py", overrides,
-                            params_files=risk_files))
+        actions.append(later(node("risk_node", "risk/risk_node.py", overrides,
+                                  params_files=risk_files), 1.5))
 
     fusion_dir = os.path.expanduser(get("fusion_dir"))
     if _bool(get, "enable_camera"):
@@ -230,30 +244,29 @@ def _setup(context):
         extra = ["-p", f"model:={os.path.expanduser(model)}"] if model else []
         # params_file: the 2nd dataset config sets sync_topic (LiDAR-paired
         # images first); the others have no camera_detector_node section.
-        actions.append(node("camera_detector_node",
-                            "camera/camera_detector_node.py", extra,
-                            interpreter=_file(camera_python, "camera_python"),
-                            root=fusion_dir,
-                            params_files=[params] if params else []))
+        actions.append(later(node(
+            "camera_detector_node", "camera/camera_detector_node.py", extra,
+            interpreter=_file(camera_python, "camera_python"),
+            root=fusion_dir, params_files=[params] if params else []), 2.0))
     if _bool(get, "enable_fusion"):
         if not fusion_dir:
             raise ValueError("enable_fusion needs fusion_dir")
         extra = ["-p", f"system_params_file:={params}"] if params else []
         extra += _overrides(get, "fusion_overrides")
-        actions.append(node("fusion_node", "fusion/fusion_node.py", extra,
-                            root=fusion_dir))
+        actions.append(later(node("fusion_node", "fusion/fusion_node.py",
+                                  extra, root=fusion_dir), 3.0))
 
     if _bool(get, "enable_overlay"):
         if not fusion_dir:
             raise ValueError("enable_overlay needs fusion_dir")
-        actions.append(node("fusion_overlay_node",
-                            "fusion/fusion_overlay_node.py",
-                            _overrides(get, "overlay_overrides"),
-                            root=fusion_dir))
+        actions.append(later(node("fusion_overlay_node",
+                                  "fusion/fusion_overlay_node.py",
+                                  _overrides(get, "overlay_overrides"),
+                                  root=fusion_dir), 3.5))
 
     if _bool(get, "rviz"):
-        actions.append(process("rviz2", get("rviz_prefix").split() + [
-            "rviz2", "-d", _file(get("rviz_config"), "rviz_config")]))
+        actions.append(later(process("rviz2", get("rviz_prefix").split() + [
+            "rviz2", "-d", _file(get("rviz_config"), "rviz_config")]), 5.0))
 
     monitor_out = get("monitor_out")
     if monitor_out:
