@@ -102,7 +102,10 @@ SSD_BAGS = Path.home() / "capstone_rt" / "bag_cache"
 # Compressed SSD copies (copy_to_ssd.py): <bag>/<file>.zst + manifest.json
 # (name, size, sha256 of every original file; lossless zstd). On start the
 # scene is unpacked into RAM and played from there, byte-identical.
-RAM_BAGS = Path("/dev/shm") / f"crane_demo_{os.getuid()}"
+# one folder per window (pid): closing one window must not remove the
+# scene another open window is unpacking or playing (seen 12/10)
+RAM_ROOT = Path("/dev/shm") / f"crane_demo_{os.getuid()}"
+RAM_BAGS = RAM_ROOT / str(os.getpid())
 MANIFEST = "manifest.json"
 # RViz on the Intel GPU through VirtualGL (the remote desktop has no GPU,
 # so RViz otherwise draws with the CPU: ~150 % CPU, 12/10). Used if present.
@@ -694,8 +697,16 @@ def _same_size(path, size):
 
 
 def clear_ram_bags(keep=None):
-    """Remove unpacked scenes from RAM (all, or all but keep)."""
+    """Remove this window's unpacked scenes from RAM (all, or all but keep),
+    and the folders of windows that are no longer running."""
     import shutil
+    if RAM_ROOT.is_dir():
+        for d in RAM_ROOT.iterdir():
+            if d.is_dir() and d.name.isdigit() and d != RAM_BAGS \
+                    and not Path(f"/proc/{d.name}").exists():
+                shutil.rmtree(d, ignore_errors=True)
+            elif d.is_dir() and not d.name.isdigit():   # before 12/10 layout
+                shutil.rmtree(d, ignore_errors=True)
     if not RAM_BAGS.is_dir():
         return
     for d in sorted(RAM_BAGS.rglob("*"), key=lambda p: -len(p.parts)):
@@ -928,7 +939,7 @@ CAMERA_VIEW = {False: ("camera_A", 0.013, 0.513, 5.45, 90.5),      # sim
 RVIZ_VFOV = 45.0     # RViz 3D view, fixed
 # the 3D view shows this many times the video's width (user 12/10: objects
 # looked too big at 1.0, the view was too close)
-VIEW_ZOOM_OUT = 1.6
+VIEW_ZOOM_OUT = 2.56   # 12/10: 1.6, then once more by the same step
 STAGGER_S = 1.0      # launch stagger_s (see the launch file)
 
 
