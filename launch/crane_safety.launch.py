@@ -118,6 +118,8 @@ ARGS = [
      "is then the longest wait; empty = always wait bag_delay_s"),
     ("exit_on_bag_end", "false", "shut everything down after playback"),
     ("rviz", "false", "start RViz2"),
+    ("rviz_prefix", "", "command put before rviz2, e.g. a VirtualGL wrapper "
+     "to draw on the GPU from a remote desktop; empty = none"),
     ("rviz_config", os.path.join(REPO_DEFAULT, "config", "rviz",
                                  "crane_safety_20261122.rviz"),
      "RViz2 config"),
@@ -250,7 +252,7 @@ def _setup(context):
                             root=fusion_dir))
 
     if _bool(get, "rviz"):
-        actions.append(process("rviz2", [
+        actions.append(process("rviz2", get("rviz_prefix").split() + [
             "rviz2", "-d", _file(get("rviz_config"), "rviz_config")]))
 
     monitor_out = get("monitor_out")

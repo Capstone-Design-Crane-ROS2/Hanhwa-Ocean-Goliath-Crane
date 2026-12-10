@@ -101,6 +101,9 @@ SSD_BAGS = Path.home() / "capstone_rt" / "bag_cache"
 # scene is unpacked into RAM and played from there, byte-identical.
 RAM_BAGS = Path("/dev/shm") / f"crane_demo_{os.getuid()}"
 MANIFEST = "manifest.json"
+# RViz on the Intel GPU through VirtualGL (the remote desktop has no GPU,
+# so RViz otherwise draws with the CPU: ~150 % CPU, 12/10). Used if present.
+RVIZ_GPU = Path.home() / "capstone_rt" / "vgl" / "rviz_gpu.sh"
 LOOP_DEFAULT_BELOW_S = 10.0   # bags shorter than this (real time) loop
 # ros2 bag play -d: the player sleeps this long after creating its
 # publishers, before the first message (Humble rosbag2_transport player.cpp:
@@ -1792,6 +1795,9 @@ class DemoWindow(QWidget):
             cfg = RUNTIME / "crane_safety_demo.rviz"
             self.layout_windows(cfg, real, real_video)
             args += ["rviz:=true", f"rviz_config:={cfg}"]
+            if RVIZ_GPU.is_file() and os.access("/dev/dri/renderD128",
+                                                 os.R_OK | os.W_OK):
+                args.append(f"rviz_prefix:={RVIZ_GPU}")
         return ["ros2", "launch", str(REPO / "launch" / "crane_safety.launch.py")
                 ] + args
 
