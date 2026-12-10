@@ -18,6 +18,26 @@
 "실행 허용(Allow Launching)"을 누릅니다. 바로가기로 열면 터미널이 없어 출력이 보이지 않으므로,
 문제가 있을 때는 창의 "로그 보기"를 보거나 위 한 줄 명령으로 터미널에서 엽니다.
 
+## 장면 bag을 SSD에 복사 (권장)
+
+USB 디스크는 읽는 단위나 스레드 수와 상관없이 초당 45–50 MB에서 더 빨라지지 않습니다(2026-12-10 측정).
+그래서 5 GB짜리 장면은 미리 읽기에 약 110초가 걸립니다. 장면을 NUC 내장 SSD에 한 번 복사해 두면
+시연 창이 그 복사본을 재생하고, 미리 읽기는 몇 초 만에 끝납니다. 복사본은 재부팅해도 남습니다.
+
+```bash
+~/Hanhwa-Ocean-Goliath-Crane-fusion/demo/copy_to_ssd.py          # 목록 7개 장면 전부 (26.6 GB, 약 10분)
+~/Hanhwa-Ocean-Goliath-Crane-fusion/demo/copy_to_ssd.py 1 5      # 고른 장면만 (목록 번호)
+~/Hanhwa-Ocean-Goliath-Crane-fusion/demo/copy_to_ssd.py --list   # 복사 여부 확인
+~/Hanhwa-Ocean-Goliath-Crane-fusion/demo/copy_to_ssd.py --remove # 복사본 지우기
+```
+
+- 복사본은 `~/capstone_rt/bag_cache/` 아래에 USB와 같은 경로로 생깁니다.
+- 시연 창은 파일 이름과 크기가 USB 원본과 모두 같을 때만 복사본을 씁니다. 그렇지 않으면 지금처럼 USB를 씁니다.
+  복사 중에는 `.partial` 폴더에 쓰고 다 끝나야 이름을 바꾸므로, 덜 된 복사본은 쓰이지 않습니다.
+- SSD 여유 공간이 10 GB 아래로 내려가게 되면 복사하지 않고 알려 줍니다.
+- 어느 쪽을 재생했는지는 창 로그의 `bag_path:=`에서 볼 수 있습니다.
+- 아래 "미리 읽기" 준비는 USB에서 읽는 장면에만 필요합니다.
+
 ## 발표 직전 준비 (미리 읽기)
 
 USB 디스크에서 처음 읽는 bag은 미리 읽기에 1–2분이 걸리고, 읽은 직후 첫 재생에서 프레임이 빠진 적이

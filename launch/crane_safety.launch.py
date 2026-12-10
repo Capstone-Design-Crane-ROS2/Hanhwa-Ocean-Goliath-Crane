@@ -113,6 +113,9 @@ ARGS = [
      "'x y z qx qy qz qw parent child' (tf2_ros static_transform_publisher), "
      "e.g. the real data world -> camera_link; empty = none"),
     ("bag_delay_s", "4.0", "seconds to wait before playback"),
+    ("bag_ready_file", "", "start playback as soon as this file exists "
+     "(the demo window creates it when the nodes are ready); bag_delay_s "
+     "is then the longest wait; empty = always wait bag_delay_s"),
     ("exit_on_bag_end", "false", "shut everything down after playback"),
     ("rviz", "false", "start RViz2"),
     ("rviz_config", os.path.join(REPO_DEFAULT, "config", "rviz",
@@ -208,7 +211,10 @@ def _setup(context):
         for item in get("risk_overrides").split():
             if ":=" not in item:
                 raise ValueError(f"risk_overrides item {item!r} needs :=")
-            overrides += ["-p", f"risk.{item}"]
+            # short_labels is a node parameter, the rest are risk.<name>
+            key = item.split(":=", 1)[0]
+            overrides += ["-p", item if key == "short_labels"
+                          else f"risk.{item}"]
         actions.append(node("risk_node", "risk/risk_node.py", overrides,
                             params_files=risk_files))
 
@@ -271,8 +277,20 @@ def _setup(context):
         if remaps:
             cmd += ["--remap"] + remaps
         play = process("bag_play", cmd)
-        actions.append(TimerAction(period=float(get("bag_delay_s")),
-                                   actions=[play]))
+        ready = get("bag_ready_file")
+        if ready:
+            # poll every 0.2 s, at most bag_delay_s, then play
+            ticks = max(1, int(float(get("bag_delay_s")) / 0.2))
+            wait = process("bag_wait", [
+                "sh", "-c", f'i=0; while [ ! -e "$0" ] && [ $i -lt {ticks} ];'
+                ' do sleep 0.2; i=$((i+1)); done',
+                os.path.abspath(os.path.expanduser(ready))])
+            actions.append(wait)
+            actions.append(RegisterEventHandler(OnProcessExit(
+                target_action=wait, on_exit=[play])))
+        else:
+            actions.append(TimerAction(period=float(get("bag_delay_s")),
+                                       actions=[play]))
         if _bool(get, "exit_on_bag_end"):
             actions.append(RegisterEventHandler(OnProcessExit(
                 target_action=play,

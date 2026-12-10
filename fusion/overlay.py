@@ -11,6 +11,9 @@ Shared by fusion_overlay_node.py (live) and tools/render_overlay.py
     held         (object dict with "held": true, demo overlay only, see
                  fusion/overlay_hold.py) the object's box drawn dimmed with
                  a thin line and "(held)" after the label
+clean=True (demo screen): no header lines, no scores, no "(held)" or
+"no LiDAR" tags, no out-of-view list; a short Korean label per box
+("사람 4.2 m", camera-only "사람", LiDAR-only "물체 4.2 m"), drawn with PIL.
 draw_notice() writes a Korean notice ("준비 중") in the middle of an image.
 "front" = the object's front_distance_m from the fusion node: outward
 distance of its nearest point from the crane front plane of that frame
@@ -65,7 +68,64 @@ def _label(img, text, x, y, color, scale, placed=None):
                 cv2.LINE_AA)
 
 
-def draw_frame(image_bgr, objects, camera=None, header=None, scale=1.0):
+def _clean_text(obj):
+    from risk_band import CLASS_KO
+    src = obj["source"]
+    name = "물체" if src == "lidar_only" else \
+        CLASS_KO.get(obj.get("class"), obj.get("class") or "물체")
+    dist = front_distance(obj)
+    if src != "camera_only" and dist is not None:
+        return f"{name} {dist:.1f} m"
+    return name
+
+
+def _clean_labels(img, labels):
+    """Korean labels (text, x, y_top_of_box, bgr) on dark tags, in place.
+    Falls back to OpenCV (English class names) without PIL or the font."""
+    from risk_band import Image, ImageDraw, _font
+    if not labels:
+        return img
+    h = img.shape[0]
+    font = _font(max(14, h // 30)) if Image is not None else None
+    if font is None:
+        for text, x, y, color in labels:
+            _label(img, text.encode("ascii", "ignore").decode() or "obj",
+                   x, y - 2, color, 0.5)
+        return img
+    pil = Image.fromarray(np.ascontiguousarray(img[:, :, ::-1]))
+    draw = ImageDraw.Draw(pil, "RGBA")
+    placed = []
+    pad = max(3, h // 160)
+    for text, x, y, color in labels:
+        tb = draw.textbbox((0, 0), text, font=font)
+        tw, th = tb[2] - tb[0], tb[3] - tb[1]
+        x0 = int(max(0, min(x, img.shape[1] - tw - 2 * pad)))
+        y0 = int(y) - th - 2 * pad - 2
+        if y0 < 0:
+            y0 = int(y) + 2
+        rect = [x0, y0, x0 + tw + 2 * pad, y0 + th + 2 * pad]
+        for q in placed:   # move up past earlier tags
+            if rect[0] < q[2] and q[0] < rect[2] and rect[1] < q[3] \
+                    and q[1] < rect[3]:
+                shift = rect[3] - q[1] + 2
+                rect[1] -= shift
+                rect[3] -= shift
+        if rect[1] < 0:   # pushed off the top: keep it inside the image
+            rect[3] -= rect[1]
+            rect[1] = 0
+        placed.append(rect)
+        rgb = (color[2], color[1], color[0])
+        draw.rectangle(rect, fill=(0, 0, 0, 190))
+        draw.rectangle([rect[0], rect[1], rect[0] + 3, rect[3]],
+                       fill=rgb + (255,))
+        draw.text((rect[0] + pad + 3 - tb[0], rect[1] + pad - tb[1]), text,
+                  font=font, fill=(255, 255, 255, 255))
+    img[:] = np.asarray(pil)[:, :, ::-1]
+    return img
+
+
+def draw_frame(image_bgr, objects, camera=None, header=None, scale=1.0,
+               clean=False):
     """Return a copy of image_bgr with the objects drawn.
 
     Args:
@@ -84,9 +144,10 @@ def draw_frame(image_bgr, objects, camera=None, header=None, scale=1.0):
     line = int(26 * (fs / 0.5))
     side = []
     placed = []
+    clean_labels = []
     # Banner first, so object labels are stacked around it.
     y = 8
-    for text in list(header or []):
+    for text in ([] if clean else list(header or [])):
         _label(img, text, 8, y + 22 * (fs / 0.5), (255, 255, 255), fs, placed)
         y += line
     for obj in objects:
@@ -107,7 +168,8 @@ def draw_frame(image_bgr, objects, camera=None, header=None, scale=1.0):
                     uv = uv[~np.isnan(uv).any(axis=1)]
                     box = (*uv.min(axis=0), *uv.max(axis=0))
             if box is None:
-                side.append((text, color))
+                if not clean:
+                    side.append((text, color))
                 continue
         else:
             box = obj["box_xyxy"]
@@ -120,7 +182,12 @@ def draw_frame(image_bgr, objects, camera=None, header=None, scale=1.0):
         u0, v0, u1, v1 = (np.asarray(box, float) * scale).tolist()
         cv2.rectangle(img, (int(u0), int(v0)), (int(u1), int(v1)), color,
                       1 if held else 2)
-        _label(img, text, u0, v0 - 2, color, fs, placed)
+        if clean:
+            clean_labels.append((_clean_text(obj), u0, v0, color))
+        else:
+            _label(img, text, u0, v0 - 2, color, fs, placed)
+    if clean:
+        return _clean_labels(img, clean_labels)
 
     if side:
         _label(img, "out of view:", 8, y + 22 * (fs / 0.5), (200, 200, 200),

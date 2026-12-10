@@ -63,6 +63,8 @@ class RiskNode(Node):
         level_topic = p("level_topic", "/risk/level").value
         marker_topic = p("marker_topic", "/risk/markers").value
         self.publish_markers = bool(p("publish_markers", True).value)
+        # demo screen: "person 4.5m" labels instead of the debug text
+        self.short_labels = bool(p("short_labels", False).value)
         self.use_fusion = bool(p("use_fusion", True).value)
         fault_period_s = float(p("fault_period_s", 0.5).value)
         values = {name: p(f"risk.{name}", getattr(RiskParams, name)).value
@@ -109,7 +111,10 @@ class RiskNode(Node):
         self.level_pub.publish(UInt8(data=int(state["level_code"])))
         if self.marker_pub is not None:
             self.marker_pub.publish(state_markers(
-                state, self.boundary, self.assessor.params.world_frame))
+                state, self.boundary, self.assessor.params.world_frame,
+                zones=(self.assessor.params.d_warn_m,
+                       self.assessor.params.d_caution_m),
+                short_labels=self.short_labels))
         self.levels[state["level"]] += 1
 
     # ---- inputs ------------------------------------------------------------

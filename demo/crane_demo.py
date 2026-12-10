@@ -50,6 +50,7 @@ FILE writes what happened in each run; --log-file FILE copies the log.
 import argparse
 import ctypes
 import json
+import math
 import os
 import signal
 import sqlite3
@@ -62,7 +63,8 @@ from dataclasses import dataclass
 from pathlib import Path
 
 import yaml
-from PyQt5.QtCore import QObject, Qt, QThread, QTimer, pyqtSignal
+from PyQt5.QtCore import (QObject, QSize, Qt, QTemporaryDir, QThread,
+                          QTimer, pyqtSignal)
 from PyQt5.QtWidgets import (
     QApplication, QCheckBox, QComboBox, QDockWidget, QDoubleSpinBox,
     QFileDialog, QFormLayout, QFrame, QHBoxLayout, QLabel, QListWidget,
@@ -73,15 +75,32 @@ REPO = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(REPO / "fusion"))
 from start_check import StartCheck  # noqa: E402
 from risk_band import caption  # noqa: E402
+from crane_button import CraneStartButton
+from hero_view import HeroView
+from loading_feed import LoadingFeed
+from scene_list import KIND_ROLE, ROW_H, SceneDelegate, kinds_for  # noqa: E402
 
 RUNTIME = REPO / "demo" / "runtime"        # per-run RViz copy (gitignored)
 RVIZ_TEMPLATE = REPO / "config" / "rviz" / "crane_demo.rviz"
 IMAGE_DOCK = "카메라 영상 + 위험 단계"     # Image display name in the template
+SIM_IMAGE_DOCK = "카메라 영상 (인식 결과)"   # shown name, simulation
+REAL_IMAGE_DOCK = "카메라 영상 (실측 원본)"   # real recording, raw camera
+REAL_IMAGE_TOPIC = "/camera/camera/color/image_raw"   # remapped to /rgb
 CAMERA_PYTHON = Path.home() / "venv_camera" / "bin" / "python"
 DATA = Path("/srv/capstone_data")
 D1 = DATA / "캡스톤디자인2_ROSbag_20261009"
 D2 = DATA / "캡스톤디자인2_ROSbag_2차_20261122"
 DR = DATA / "캡스톤디자인2_ROSbag_실측_20261119"
+# Copies of bags on the internal SSD (demo/copy_to_ssd.py), same paths below
+# DATA. The USB disk reads about 45-50 MB/s whatever the request size or
+# thread count (2026-12-10), so a 5 GB bag takes ~110 s to preread; the SSD
+# copy takes a few seconds and survives a reboot.
+SSD_BAGS = Path.home() / "capstone_rt" / "bag_cache"
+# Compressed SSD copies (copy_to_ssd.py): <bag>/<file>.zst + manifest.json
+# (name, size, sha256 of every original file; lossless zstd). On start the
+# scene is unpacked into RAM and played from there, byte-identical.
+RAM_BAGS = Path("/dev/shm") / f"crane_demo_{os.getuid()}"
+MANIFEST = "manifest.json"
 LOOP_DEFAULT_BELOW_S = 10.0   # bags shorter than this (real time) loop
 # ros2 bag play -d: the player sleeps this long after creating its
 # publishers, before the first message (Humble rosbag2_transport player.cpp:
@@ -162,43 +181,266 @@ DEMO_BAGS = [
             / "real_20261119_150530_s09_near_pass_pair_walk"),
 ]
 
-LEVEL_STYLE = {   # background, text colour (same hues as the overlay band)
-    "IDLE": ("#3a3f47", "#d0d4da"),
-    "PREP": ("#2f4a6d", "#e8eaed"),
+# The panel's scene list: every scenario folder of the three datasets once,
+# grouped. A curated DEMO_BAGS entry stands in for its scenario (tested
+# run, title with the risk levels); other scenarios use their first run
+# and a title made from the folder name.
+SCENE_GROUPS = (("1차 시뮬레이션", D1), ("2차 시뮬레이션", D2), ("실측", DR))
+SCENE_TITLES = {   # scenario folder -> list name (else from the folder)
+    "S1a_클래스갤러리_차량": "차량 갤러리 (차종 인식)",
+    "S1b_클래스갤러리_소품": "소품 갤러리 (콘·드럼 등)",
+    "S4_차량방향_8방향": "차량 8방향 (방향별 인식)",
+    "S01_거리스윕_사람6명": "사람 6명 · 거리별",
+    "S02_거리스윕_차량3대": "차량 3대 · 거리별",
+    "S03_사람차량_혼합": "사람·차량 혼합",
+    "S05_클래스갤러리_승용차6종": "승용차 6종 갤러리",
+    "S07_사람방향_앞옆뒤": "사람 방향 (앞·옆·뒤)",
+    "S08_사람횡단": "사람 횡단",
+    "S01_제자리_서있기": "제자리 서 있기",
+    "S02_돌아다니기": "돌아다니기",
+    "S03_쪼그려앉기": "쪼그려 앉기",
+    "S04_자유이동_엇갈림": "자유 이동 · 엇갈림",
+    "S05_일렬로_서기": "일렬로 서기",
+    "S06_흩어지기": "흩어지기",
+    "S07_한곳에_모이기": "한곳에 모이기",
+    "S08_빈운동장": "빈 운동장 (물체 없음)",
+    "S09_근접통과_2명_나란히걷기": "근접 통과 (주의 → 경고 → 주의)",
+}
+
+
+def _first_run(scenario):
+    runs = sorted({m.parent.parent if m.parent.name == "bag" else m.parent
+                   for m in scenario.rglob("metadata.yaml")})
+    return runs[0] if runs else None
+
+
+def scene_catalog():
+    """[(group title, [DemoBag, ...]), ...]; unreadable folders skipped."""
+    curated = {}
+    for b in DEMO_BAGS:
+        curated.setdefault(Path(b.path).parent, b)
+    groups = []
+    for title, root in SCENE_GROUPS:
+        bags = []
+        try:
+            scenarios = sorted(p for p in root.iterdir()
+                               if p.is_dir() and p.name[:1] == "S")
+        except OSError:
+            scenarios = []
+        for sc in scenarios:
+            if sc in curated:
+                b = curated[sc]
+                if sc.name in SCENE_TITLES:     # shorter inside its group
+                    b = DemoBag(SCENE_TITLES[sc.name], b.note, b.path)
+                bags.append(b)
+                continue
+            run = _first_run(sc)
+            if run is None:
+                continue
+            name = sc.name.split("_", 1)[1] if "_" in sc.name else sc.name
+            bags.append(DemoBag(SCENE_TITLES.get(sc.name,
+                                                 name.replace("_", " ")),
+                                sc.name.split("_", 1)[-1].replace("_", " "),
+                                run))
+        if bags:
+            groups.append((title, bags))
+    return groups
+
+
+LEVEL_STYLE = {   # background, text colour (risk hues = the overlay band)
+    "IDLE": ("#0d0d0d", "#ffffff"),
+    "PREP": ("#0d0d0d", "#76b900"),
     "NORMAL": ("#1e8e3e", "#ffffff"),
-    "CAUTION": ("#f2b705", "#1b1b1b"),
+    "CAUTION": ("#f2b705", "#111111"),
     "WARNING": ("#d93025", "#ffffff"),
     "FAULT": ("#6b2fa3", "#ffffff"),
 }
+LEVEL_BORDER = {"IDLE": "#2e2e2e", "PREP": "#76b900"}   # others: none
+ACCENT = "#76b900"
+SHOW_BANNER = False  # the right panel shows the risk level instead
+BANNER_H = 84 if SHOW_BANNER else 0   # risk banner above RViz (px)
 WATCHED_TOPICS = ("/point_cloud_A", "/livox/points", "/lidar/objects",
                   "/risk/state", "/rgb", "/fusion/objects")
 
+# Engineering-documentation look on a black canvas: one accent (#76b900),
+# 2 px corners, 1 px hairlines (#2e2e2e / #5e5e5e) instead of shadows or
+# cards, weight-driven type hierarchy, green corner square as the only
+# ornament. Font: Pretendard. The risk level keeps the overlay band hues
+# (the audience sees both).
 STYLE = """
-QWidget { font-family: 'Noto Sans CJK KR'; font-size: 14px; color: #e8eaed;
-          background: #202124; }
-QLabel#h1 { font-size: 19px; font-weight: bold; }
-QLabel#section { font-size: 12px; color: #9aa0a6; font-weight: bold; }
-QLabel#hint { color: #9aa0a6; font-size: 12px; }
-QListWidget { background: #2b2c2f; border: 1px solid #3c4043;
-              border-radius: 6px; }
-QListWidget::item { padding: 5px 6px; border-bottom: 1px solid #3c4043; }
-QListWidget::item:selected { background: #174ea6; }
-QPushButton { background: #3c4043; border: none; border-radius: 6px;
-              padding: 6px 12px; }
-QPushButton#start { background: #1e8e3e; font-size: 19px; font-weight: bold;
-                    padding: 10px; }
-QPushButton#stop { background: #c5221f; font-size: 19px; font-weight: bold;
-                   padding: 10px; }
+QWidget { font-family: 'Pretendard'; font-size: 20px; color: #ffffff; }
+QScrollArea, QWidget#inner { border: none; background: #111111; }
+QFrame#chapter, QFrame#body { background: #111111; border: none; }
+QFrame#chapter QLabel, QFrame#body QLabel, QFrame#body QCheckBox {
+    background: transparent; border: none; }
+QLabel#eyebrow { color: #76b900; font-size: 16px; font-weight: bold; }
+QLabel#h1 { color: #ffffff; font-size: 31px; font-weight: bold; }
+QFrame#corner { background: #76b900; border: none; border-radius: 1px; }
+QFrame#card { background: transparent; border: none; }
+QLabel#time { color: #ffffff; font-size: 20px; font-weight: bold; }
+QLabel#caption { color: #898989; font-size: 14px; font-weight: bold; }
+QLabel#status { font-size: 18px; font-weight: bold; padding: 9px 12px;
+                border-radius: 2px; }
+QFrame#rule { background: #2e2e2e; border: none; }
+QLabel#section { color: #ffffff; font-size: 17px; font-weight: bold; }
+QLabel#field { color: #a7a7a7; font-size: 18px; }
+QLabel#hint { color: #898989; font-size: 17px; }
+QListWidget { background: transparent; border: none; outline: none; }
+QListWidget QScrollBar:vertical { background: transparent; width: 6px;
+                                  margin: 0px; border: none; }
+QListWidget QScrollBar::handle:vertical { background: #3a3a3a;
+                                          border-radius: 3px; min-height: 40px; }
+QListWidget QScrollBar::add-line:vertical,
+QListWidget QScrollBar::sub-line:vertical { height: 0px; }
+QListWidget QScrollBar::add-page:vertical,
+QListWidget QScrollBar::sub-page:vertical { background: transparent; }
+QListWidget::item { height: 52px; padding-left: 10px; color: #d9d9d9;
+                    border: none; border-bottom: 1px solid #1f1f1f; }
+QListWidget::item:hover { background: #111111; color: #ffffff; }
+QListWidget::item:selected { background: #1a1a1a; color: #ffffff;
+                             font-weight: bold; }
+QListWidget::item:disabled { color: #5e5e5e; }
+QListWidget::item:selected:disabled { background: #111111; color: #a7a7a7; }
+QPushButton { background: transparent; color: #ffffff;
+              border: 1px solid #5e5e5e; border-radius: 2px;
+              padding: 0px 14px; min-height: 46px; font-size: 18px;
+              font-weight: bold; }
+QPushButton:hover { border-color: #ffffff; }
+QPushButton:pressed { background: #1a1a1a; }
+QPushButton#start { background: #76b900; color: #000000; border: none;
+                    font-size: 22px; min-height: 60px; }
+QPushButton#start:hover { background: #84c800; }
+QPushButton#start:pressed { background: #5a8d00; }
+QPushButton#stop { background: transparent; color: #ffffff;
+                   border: 1px solid #ffffff; font-size: 22px;
+                   min-height: 58px; }
+QPushButton#stop:pressed { background: #1a1a1a; }
 QPushButton:disabled, QPushButton#start:disabled,
-QPushButton#stop:disabled { background: #2b2c2f; color: #5f6368; }
-QProgressBar { background: #2b2c2f; border: none; border-radius: 5px;
-               max-height: 14px; }
-QProgressBar::chunk { background: #8ab4f8; border-radius: 5px; }
-QToolButton { border: none; color: #8ab4f8; font-size: 13px; }
-QPlainTextEdit { background: #111; font-family: monospace; font-size: 11px; }
-QComboBox, QDoubleSpinBox { background: #2b2c2f; border: 1px solid #3c4043;
-                            border-radius: 4px; padding: 2px 6px; }
-QScrollArea { border: none; }
+QPushButton#stop:disabled { background: #111111; color: #5e5e5e;
+                            border: 1px solid #1f1f1f; }
+QProgressBar { background: #1f1f1f; border: none; border-radius: 0px;
+               min-height: 4px; max-height: 4px; }
+QProgressBar::chunk { background: #76b900; }
+QToolButton { border: none; background: transparent; color: #ffffff;
+              font-size: 17px; font-weight: bold; padding: 12px 0px; }
+QToolButton:hover { color: #76b900; }
+QToolButton:checked { color: #76b900; }
+QPlainTextEdit { background: #0d0d0d; color: #a7a7a7;
+                 border: 1px solid #1f1f1f; border-radius: 2px;
+                 padding: 6px; font-family: monospace; font-size: 14px;
+                 selection-background-color: #76b900;
+                 selection-color: #000000; }
+QComboBox, QDoubleSpinBox { background: #000000; color: #ffffff;
+                            border: 1px solid #5e5e5e; border-radius: 2px;
+                            padding: 0px 12px; min-height: 46px;
+                            selection-background-color: #76b900;
+                            selection-color: #000000; }
+QComboBox:hover, QDoubleSpinBox:hover { border-color: #ffffff; }
+QComboBox:focus, QDoubleSpinBox:focus { border: 2px solid #76b900; }
+QComboBox:disabled, QDoubleSpinBox:disabled { color: #5e5e5e;
+                                              background: #0d0d0d;
+                                              border-color: #1f1f1f; }
+QComboBox::drop-down { subcontrol-origin: border;
+                       subcontrol-position: center right; width: 30px;
+                       border: none; }
+QComboBox QAbstractItemView { background: #0d0d0d; color: #ffffff;
+                              border: 1px solid #5e5e5e; outline: none;
+                              padding: 2px;
+                              selection-background-color: #76b900;
+                              selection-color: #000000; }
+QDoubleSpinBox { padding: 0px; }   /* the -/+ buttons take the sides */
+QDoubleSpinBox::up-button, QDoubleSpinBox::down-button {
+    subcontrol-origin: border; width: 38px; border: none;
+    background: transparent; }
+QDoubleSpinBox::up-button { subcontrol-position: center right;
+                            border-left: 1px solid #2e2e2e; }
+QDoubleSpinBox::down-button { subcontrol-position: center left;
+                              border-right: 1px solid #2e2e2e; }
+QDoubleSpinBox::up-button:hover,
+QDoubleSpinBox::down-button:hover { background: #1a1a1a; }
+QCheckBox { spacing: 12px; min-height: 32px; color: #ffffff; }
+QCheckBox::indicator { width: 16px; height: 16px; border-radius: 2px;
+                       border: 1px solid #5e5e5e; background: #000000; }
+QCheckBox::indicator:hover { border-color: #ffffff; }
+QCheckBox::indicator:checked { border-color: #76b900; background: #76b900; }
+QCheckBox::indicator:disabled { border-color: #2e2e2e;
+                                background: #0d0d0d; }
+QCheckBox::indicator:checked:disabled { border-color: #3d5c00;
+                                        background: #3d5c00; }
+QCheckBox:disabled { color: #5e5e5e; }
+QScrollBar:vertical { background: transparent; width: 6px; margin: 0px; }
+QScrollBar:horizontal { background: transparent; height: 6px; margin: 0px; }
+QScrollBar::handle { background: #2e2e2e; border-radius: 1px; }
+QScrollBar::handle:hover { background: #5e5e5e; }
+QScrollBar::handle:vertical { min-height: 32px; }
+QScrollBar::handle:horizontal { min-width: 32px; }
+QScrollBar::add-line, QScrollBar::sub-line { width: 0px; height: 0px;
+                                             border: none; }
+QScrollBar::add-page, QScrollBar::sub-page { background: transparent; }
+QToolTip { background: #1a1a1a; color: #ffffff; border: 1px solid #5e5e5e;
+           padding: 6px 10px; }
+"""
+STATUS_CHIP = {   # status line: background, left marker colour
+    "idle": ("#0d0d0d", "#5e5e5e"), "busy": ("#0d0d0d", "#ffffff"),
+    "run": ("#0d0d0d", "#76b900"), "warn": ("#1f1500", "#ef9100"),
+    "error": ("#240808", "#ff5a5a")}
+
+
+def _line_icon(path, draw, colour, size=(20, 20)):
+    """Draw one thin line icon into a PNG file (2x for sharp edges)."""
+    from PyQt5.QtGui import QColor, QImage, QPainter, QPen
+    img = QImage(size[0], size[1], QImage.Format_ARGB32)
+    img.fill(0)
+    paint = QPainter(img)
+    paint.setRenderHint(QPainter.Antialiasing)
+    pen = QPen(QColor(colour), 2.6)
+    pen.setCapStyle(Qt.RoundCap)
+    pen.setJoinStyle(Qt.RoundJoin)
+    paint.setPen(pen)
+    draw(paint)
+    paint.end()
+    return img.save(str(path))
+
+
+def icon_style(folder):
+    """Style-sheet rules for the spin box (-/+), combo box (chevron) and
+    check box (tick) icons. Qt style sheets take images only from files,
+    so they are drawn into folder (a temporary directory). Returns "" if
+    that fails: the controls then show without the small icons."""
+    from PyQt5.QtCore import QLineF, QPointF
+    shapes = {
+        "minus": lambda p: p.drawLine(QLineF(4, 10, 16, 10)),
+        "plus": lambda p: (p.drawLine(QLineF(4, 10, 16, 10)),
+                           p.drawLine(QLineF(10, 4, 10, 16))),
+        "chevron": lambda p: p.drawPolyline(QPointF(4, 7), QPointF(10, 13),
+                                            QPointF(16, 7)),
+        "tick": lambda p: p.drawPolyline(QPointF(4.5, 10.5),
+                                         QPointF(8.5, 14.5),
+                                         QPointF(15.5, 6)),
+    }
+    colours = {"on": "#ffffff", "off": "#5e5e5e", "white": "#000000"}
+    f = Path(folder)
+    try:
+        for name, draw in shapes.items():
+            for tone, colour in colours.items():
+                if not _line_icon(f / f"{name}_{tone}.png", draw, colour):
+                    return ""
+    except Exception:   # purely cosmetic
+        return ""
+    u = f.as_posix()
+    return f"""
+QDoubleSpinBox::up-arrow {{ image: url({u}/plus_on.png);
+                            width: 10px; height: 10px; }}
+QDoubleSpinBox::down-arrow {{ image: url({u}/minus_on.png);
+                              width: 10px; height: 10px; }}
+QDoubleSpinBox::up-arrow:disabled, QDoubleSpinBox::up-arrow:off {{
+    image: url({u}/plus_off.png); }}
+QDoubleSpinBox::down-arrow:disabled, QDoubleSpinBox::down-arrow:off {{
+    image: url({u}/minus_off.png); }}
+QComboBox::down-arrow {{ image: url({u}/chevron_on.png);
+                         width: 10px; height: 10px; }}
+QComboBox::down-arrow:disabled {{ image: url({u}/chevron_off.png); }}
+QCheckBox::indicator:checked {{ image: url({u}/tick_white.png); }}
 """
 
 
@@ -219,6 +461,7 @@ class BagInfo:
     first_ns: int         # LiDAR header stamps (sensor time)
     last_ns: int
     realtime_rate: float  # bag record span / sensor stamp span
+    packed: Path = None   # compressed SSD copy to unpack into bag_dir
 
     @property
     def sensor_s(self):
@@ -280,8 +523,43 @@ def guess_dataset(path, topics):
     return ""
 
 
+def ssd_copy(bag_dir):
+    """The SSD copy of bag_dir if it is complete (same file names and sizes),
+    else None."""
+    try:
+        local = SSD_BAGS / Path(bag_dir).relative_to(DATA)
+        src = {p.name: p.stat().st_size for p in Path(bag_dir).iterdir()
+               if p.is_file()}
+        dst = {p.name: p.stat().st_size for p in local.iterdir()
+               if p.is_file()}
+    except (ValueError, OSError):
+        return None
+    return local if src and src == dst else None
+
+
+def packed_copy(bag_dir):
+    """The compressed SSD copy of bag_dir if complete (manifest names and
+    sizes = the original's, every .zst present), else None."""
+    try:
+        local = SSD_BAGS / Path(bag_dir).relative_to(DATA)
+        man = json.loads((local / MANIFEST).read_text())["files"]
+        src = {p.name: p.stat().st_size for p in Path(bag_dir).iterdir()
+               if p.is_file()}
+    except (ValueError, OSError, KeyError, json.JSONDecodeError):
+        return None
+    if not src or src != {n: f["size"] for n, f in man.items()}:
+        return None
+    if not all((local / (n + ".zst")).is_file() for n in man):
+        return None
+    return local
+
+
 def read_bag_info(path):
     bag_dir = _find_bag_dir(path)
+    packed = None
+    if ssd_copy(bag_dir) is None:
+        packed = packed_copy(bag_dir)
+    bag_dir = ssd_copy(bag_dir) or bag_dir   # play from the SSD copy if any
     files = sorted(bag_dir.glob("*.db3"))
     topics = _topics(files[0])
     lidar = "/livox/points" if "/livox/points" in topics else "/point_cloud_A"
@@ -293,9 +571,126 @@ def read_bag_info(path):
     if last_ns > first_ns:
         rate = round((last[0] - first[0]) / (last_ns - first_ns), 2)
     every = sorted(p for p in bag_dir.iterdir() if p.is_file())
-    return BagInfo(Path(path), bag_dir, every, sum(p.stat().st_size
+    info = BagInfo(Path(path), bag_dir, every, sum(p.stat().st_size
                                                    for p in every),
                    guess_dataset(path, topics), lidar, first_ns, last_ns, rate)
+    if packed is not None:   # info read from the original, play from RAM
+        info.packed = packed
+        info.bag_dir = RAM_BAGS / packed.relative_to(SSD_BAGS)
+    return info
+
+
+def prewarm_camera():
+    """Read the camera program's libraries and model once in the background
+    (lowest CPU and disk priority) so the first start after a boot does not
+    wait for the disk (12/10: camera ready 10 s after launch on the first
+    run, 3 s after). Only fills the page cache; nothing is changed."""
+    site = CAMERA_PYTHON.parent.parent / "lib"
+    model = Path.home() / "capstone_rt" / \
+        "yolo26s_capstone_v3_20261129_openvino960"
+    # the packages the detector imports (not the unused CUDA/triton libs)
+    pkgs = ("torch", "torchvision", "torchvision.libs", "openvino", "cv2",
+            "opencv_python.libs", "numpy", "numpy.libs", "ultralytics")
+    roots = [str(d / k) for d in sorted(site.glob("python3*/site-packages"))
+             for k in pkgs if (d / k).is_dir()]
+    roots += [str(model)] if model.is_dir() else []
+    if not roots:
+        return
+    script = ('find "$@" \\( -name "*.so*" -o -name "*.bin" -o -name "*.xml" '
+              '\\) -type f -size +100k -exec cat {} + > /dev/null 2>&1')
+    try:
+        subprocess.Popen(["nice", "-n", "19", "ionice", "-c", "3", "sh", "-c",
+                          script, "prewarm"] + roots,
+                         stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                         start_new_session=True)
+    except OSError:
+        pass
+
+
+class Unpack(QThread):
+    """Preread for a compressed SSD copy: unpack every file into RAM
+    (bag.bag_dir under /dev/shm), same signals as Preread. Other scenes'
+    RAM copies are removed first; an already unpacked scene is reused."""
+    progress = pyqtSignal(float, float)
+    done = pyqtSignal(bool, str, float)
+
+    def __init__(self, bag):
+        super().__init__()
+        self.bag = bag
+        self.cancel = False
+
+    def run(self):
+        start = time.monotonic()
+        try:
+            ok = self._unpack(start)
+        except Exception as exc:
+            self.done.emit(False, f"bag 압축을 풀지 못했습니다: {exc}",
+                           time.monotonic() - start)
+            return
+        self.done.emit(ok, "", time.monotonic() - start)
+
+    def _unpack(self, start):
+        import shutil
+        dst, src = self.bag.bag_dir, self.bag.packed
+        man = json.loads((src / MANIFEST).read_text())["files"]
+        clear_ram_bags(keep=dst)
+        dst.mkdir(parents=True, exist_ok=True)
+        total = sum(f["size"] for f in man.values()) or 1
+        need = sum(f["size"] for n, f in man.items()
+                   if not _same_size(dst / n, f["size"]))
+        if need > shutil.disk_usage(RAM_BAGS).free:
+            raise OSError("메모리(/dev/shm) 공간이 부족합니다")
+        got, last_emit = 0, 0.0
+        for name, f in sorted(man.items()):
+            out = dst / name
+            if _same_size(out, f["size"]):
+                got += f["size"]
+                continue
+            part = dst / (name + ".partial")
+            proc = subprocess.Popen(["zstd", "-q", "-d", "-f",
+                                     str(src / (name + ".zst")),
+                                     "-o", str(part)],
+                                    stderr=subprocess.PIPE)
+            while proc.poll() is None:
+                if self.cancel:
+                    proc.kill()
+                    proc.wait()
+                    part.unlink(missing_ok=True)
+                    return False
+                time.sleep(0.1)
+                now = time.monotonic()
+                if now - last_emit > 0.25:
+                    last_emit = now
+                    cur = got + (part.stat().st_size if part.exists() else 0)
+                    speed = cur / max(now - start, 1e-3)
+                    self.progress.emit(cur / total,
+                                       (total - cur) / max(speed, 1))
+            if proc.returncode != 0 or not _same_size(part, f["size"]):
+                part.unlink(missing_ok=True)
+                raise OSError(proc.stderr.read().decode(errors="replace")
+                              .strip() or f"{name}: 크기가 다릅니다")
+            part.rename(out)
+            got += f["size"]
+        return not self.cancel
+
+
+def _same_size(path, size):
+    try:
+        return path.stat().st_size == size
+    except OSError:
+        return False
+
+
+def clear_ram_bags(keep=None):
+    """Remove unpacked scenes from RAM (all, or all but keep)."""
+    import shutil
+    if not RAM_BAGS.is_dir():
+        return
+    for d in sorted(RAM_BAGS.rglob("*"), key=lambda p: -len(p.parts)):
+        if d.is_dir() and (d / "metadata.yaml").exists() or (
+                d.is_dir() and any(d.glob("*.partial"))):
+            if keep is None or d != keep:
+                shutil.rmtree(d, ignore_errors=True)
 
 
 class Preread(QThread):
@@ -371,7 +766,8 @@ class RosWatcher(QObject):
     def busy_topics(self):
         busy = []
         for topic in WATCHED_TOPICS:
-            pubs = self.node.get_publishers_info_by_topic(topic)
+            pubs = [p for p in self.node.get_publishers_info_by_topic(topic)
+                    if p.node_name != "crane_demo_window"]   # loading feed
             if pubs:
                 busy.append(f"{topic} ({', '.join(sorted({p.node_name for p in pubs}))})")
         return busy
@@ -468,7 +864,7 @@ class LaunchRun(QObject):
 
 
 # ---- RViz layout -------------------------------------------------------------
-def dock_state(width, height, image_width):
+def dock_state(width, height, image_width, dock_name=IMAGE_DOCK):
     """QMainWindow state for RViz: Displays panel hidden, the image dock in
     the left area image_width px wide, 3D view on the right (None: no image
     dock)."""
@@ -482,8 +878,8 @@ def dock_state(width, height, image_width):
     win.addDockWidget(Qt.LeftDockWidgetArea, displays)
     image = None
     if image_width:
-        image = QDockWidget(IMAGE_DOCK)
-        image.setObjectName(IMAGE_DOCK)
+        image = QDockWidget(dock_name)
+        image.setObjectName(dock_name)
         image.setWidget(QWidget())
         win.addDockWidget(Qt.LeftDockWidgetArea, image)
     win.resize(width, height)
@@ -499,15 +895,80 @@ def dock_state(width, height, image_width):
     return state
 
 
-def write_rviz_config(path, x, y, width, height, real):
+# 3D view for the audience: boxes, the crane-front line and one short label
+# per object ("forklift 4.8m": class in English, distance from the crane
+# front). The level text over the front line is off: the level is in the
+# banner. Real recordings have no fusion, so the risk labels (near objects
+# only) carry the distance there.
+MARKER_NAMESPACES = {
+    "/fusion/markers": {"fusion_box": True, "fusion_label": True},
+    "/risk/markers": {"risk_boundary": False, "risk_zone": True,
+                      "risk_level": False,
+                      "risk_object": True, "risk_object_label": False},
+}
+# 3D view from the camera, so it matches the video next to it: FPS view on
+# the camera frame (follows it when the crane moves), looking along the
+# camera's optical axis in world (from the bags' /tf_static; the same in
+# every scene of a dataset; camera_A looks along its -z, x right, y up).
+# (frame, yaw, pitch, height above ground, horizontal FOV of the camera)
+CAMERA_VIEW = {False: ("camera_A", 0.013, 0.513, 5.45, 90.5),      # sim
+               True: ("camera_link", -0.043, 0.493, 2.85, 70.6)}   # real
+RVIZ_VFOV = 45.0     # RViz 3D view, fixed
+
+
+def camera_view(real, aspect):
+    """FPS view dict. RViz cannot change its field of view, so the eye moves
+    back along the same axis until the view is as wide as the video where
+    the axis meets the ground."""
+    frame, yaw, pitch, height, hfov = CAMERA_VIEW[bool(real)]
+    axis = height / math.sin(pitch)            # to the ground along the axis
+    rviz_h = math.atan(math.tan(math.radians(RVIZ_VFOV) / 2) * aspect)
+    back = axis * max(0.0, math.tan(math.radians(hfov) / 2)
+                      / math.tan(rviz_h) - 1.0)
+    fx = math.cos(pitch) * math.cos(yaw)
+    fy = math.cos(pitch) * math.sin(yaw)
+    fz = -math.sin(pitch)
+    return {"Class": "rviz_default_plugins/FPS", "Name": "Current View",
+            "Near Clip Distance": 0.01, "Invert Z Axis": False,
+            "Position": {"X": round(-fx * back, 3), "Y": round(-fy * back, 3),
+                         "Z": round(-fz * back, 3)},
+            "Pitch": pitch, "Yaw": yaw, "Target Frame": frame,
+            "Value": "FPS (rviz_default_plugins)"}
+
+
+def clean_3d(vm, real=False, aspect=1.0):
+    for d in vm["Displays"]:
+        topic = (d.get("Topic") or {}).get("Value")
+        if d["Class"].endswith("/MarkerArray") and topic in MARKER_NAMESPACES:
+            d["Namespaces"] = dict(MARKER_NAMESPACES[topic])
+            if real and topic == "/risk/markers":   # no fusion labels there
+                d["Namespaces"]["risk_object_label"] = True
+    vm["Views"]["Current"] = camera_view(real, aspect)
+
+
+def write_rviz_config(path, x, y, width, height, real, real_video=False):
+    """real_video: the real recording's raw camera (/rgb) is played, show it
+    in the image dock (no detections drawn on it)."""
     cfg = yaml.safe_load(RVIZ_TEMPLATE.read_text())
     vm = cfg["Visualization Manager"]
     image_width = None
+    dock_name = IMAGE_DOCK
+    if not real:   # the risk level is in the banner now, not in the image
+        for d in vm["Displays"]:
+            if d["Class"].endswith("/Image") and d.get("Name") == IMAGE_DOCK:
+                d["Name"] = dock_name = SIM_IMAGE_DOCK
     if real:
         # Real recording: no crane frame and no camera overlay. View from
         # behind the sensor (world origin) towards the virtual front (x=2).
+        images = [d for d in vm["Displays"] if d["Class"].endswith("/Image")]
         vm["Displays"] = [d for d in vm["Displays"]
                           if not d["Class"].endswith("/Image")]
+        if real_video and images:
+            raw = images[0]
+            raw["Name"] = dock_name = REAL_IMAGE_DOCK
+            raw["Topic"]["Value"] = "/rgb"
+            vm["Displays"].append(raw)
+            image_width = int(width * 0.5)
         for d in vm["Displays"]:   # background cloud: off in the template
             if d.get("Name", "").startswith("Preprocessed"):
                 d["Enabled"] = d["Value"] = True
@@ -522,12 +983,15 @@ def write_rviz_config(path, x, y, width, height, real):
                      "Yaw": 3.14, "Pitch": 0.62})
     else:
         image_width = int(width * 0.5)   # camera left, 3D view right
+    view_w = width - (image_width or 0)
+    clean_3d(vm, real, max(0.3, view_w / max(1, height - 150)))
     cfg["Window Geometry"] = {
         "Displays": {"collapsed": False},
-        **({IMAGE_DOCK: {"collapsed": False}} if image_width else {}),
+        **({dock_name: {"collapsed": False}} if image_width else {}),
         "Height": height, "Width": width, "X": x, "Y": y,
         "Hide Left Dock": False, "Hide Right Dock": True,
-        "QMainWindow State": dock_state(width, height, image_width),
+        "QMainWindow State": dock_state(width, height, image_width,
+                                        dock_name),
     }
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text("# Written by demo/crane_demo.py for one run "
@@ -537,7 +1001,98 @@ def write_rviz_config(path, x, y, width, height, real):
 
 # ---- window ----------------------------------------------------------------
 def window_width(area):
-    return max(360, min(460, int(area.width() * 0.25)))
+    return max(420, min(600, int(area.width() * 0.27)))
+
+
+def scene_icon():
+    """Thin line 'clip' icon for the scene list (grey; white when the
+    row is selected)."""
+    from PyQt5.QtGui import QColor, QIcon, QPainter, QPen, QPixmap, QPolygonF
+    from PyQt5.QtCore import QPointF, QRectF
+    icon = QIcon()
+    for mode, colour in ((QIcon.Normal, "#5e5e5e"), (QIcon.Selected, "#76b900"),
+                         (QIcon.Disabled, "#3a3a3a")):
+        pix = QPixmap(36, 36)
+        pix.fill(Qt.transparent)
+        paint = QPainter(pix)
+        paint.setRenderHint(QPainter.Antialiasing)
+        pen = QPen(QColor(colour), 2.6)
+        pen.setJoinStyle(Qt.RoundJoin)
+        paint.setPen(pen)
+        paint.drawRoundedRect(QRectF(4, 7, 28, 22), 1.5, 1.5)
+        paint.drawPolygon(QPolygonF([QPointF(15, 13), QPointF(15, 23),
+                                     QPointF(23, 18)]))
+        paint.end()
+        icon.addPixmap(pix, mode)
+    return icon
+
+
+class RiskBanner(QWidget):
+    """The risk level in one place above RViz (camera and 3D view): a strip
+    the width of the RViz window. Mirrors the window's level panel
+    (show_level); shown while a run is on screen."""
+
+    def __init__(self, parent):
+        super().__init__(parent, Qt.Tool | Qt.FramelessWindowHint
+                         | Qt.WindowStaysOnTopHint
+                         | Qt.WindowDoesNotAcceptFocus)
+        self.setAttribute(Qt.WA_ShowWithoutActivating)
+        self.setWindowTitle("위험 단계")
+        self.setObjectName("banner")
+        self.setStyleSheet(
+            "QWidget#banner { background: #000000; "
+            "border-bottom: 1px solid #2e2e2e; }"
+            "QLabel { background: transparent; color: #ffffff; }"
+            "QLabel#beyebrow { color: #76b900; font-size: 12px; "
+            "font-weight: bold; }"
+            "QFrame#bcorner { background: #76b900; border-radius: 1px; }")
+        lay = QHBoxLayout(self)
+        lay.setContentsMargins(0, 0, 24, 0)
+        lay.setSpacing(28)
+        self.block = QLabel(alignment=Qt.AlignCenter)
+        self.block.setMinimumWidth(240)
+        self.detail = QLabel(alignment=Qt.AlignLeft | Qt.AlignVCenter)
+        tag = QVBoxLayout()
+        tag.setSpacing(6)
+        row = QHBoxLayout()
+        row.setSpacing(8)
+        corner = QFrame(objectName="bcorner")
+        corner.setFixedSize(10, 10)
+        row.addWidget(corner, alignment=Qt.AlignVCenter)
+        row.addWidget(QLabel("RISK LEVEL", objectName="beyebrow"))
+        tag.addStretch(1)
+        tag.addLayout(row)
+        self.scene = QLabel(objectName="beyebrow")
+        self.scene.setStyleSheet("color: #a7a7a7; font-weight: normal;")
+        tag.addWidget(self.scene, alignment=Qt.AlignRight)
+        tag.addStretch(1)
+        lay.addWidget(self.block)
+        lay.addWidget(self.detail, 1)
+        lay.addLayout(tag)
+
+    def set_level(self, key, title, detail):
+        bg, fg = LEVEL_STYLE[key]
+        border = LEVEL_BORDER.get(key)
+        if border:          # IDLE / PREP: dark block, accent outline
+            style = (f"background: {bg}; color: {fg}; "
+                     f"border-right: 3px solid {border};")
+        else:
+            style = f"background: {bg}; color: {fg};"
+        self.block.setStyleSheet(style + " font-size: 40px; "
+                                 "font-weight: bold; padding: 0px 28px;")
+        self.block.setText(title)
+        self.detail.setText(f"<span style='font-size:26px; "
+                            f"font-weight:bold'>{detail}</span>")
+
+    def set_scene(self, text):
+        self.scene.setText(text)
+
+
+def rule():
+    """Decorative 1 px hairline (section and fold headers)."""
+    line = QFrame(objectName="rule")
+    line.setFixedHeight(1)
+    return line
 
 
 class Collapsible(QWidget):
@@ -551,8 +1106,11 @@ class Collapsible(QWidget):
         self.button.toggled.connect(self.toggle)
         lay = QVBoxLayout(self)
         lay.setContentsMargins(0, 0, 0, 0)
+        lay.setSpacing(0)
+        lay.addWidget(rule())
         lay.addWidget(self.button, alignment=Qt.AlignLeft)
         lay.addWidget(body)
+        lay.addSpacing(4)
 
     def toggle(self, on):
         self.body.setVisible(on)
@@ -579,65 +1137,144 @@ class DemoWindow(QWidget):
         self.phase = "idle"        # idle preread launching running stopping
         self.run = None            # LaunchRun
         self.preread = None
+        self.finished_threads = []   # see on_preread_done
         self.closing = False
         self.run_record = None     # what happened in the current run
         self.records = []
         self.setWindowTitle("골리앗 크레인 상황인식")
-        self.setStyleSheet(STYLE)
+        self.banner = RiskBanner(self)    # risk level above RViz
+        self.loading = LoadingFeed(getattr(ros, "node", None), self)
+        self.icon_dir = QTemporaryDir()   # arrow images for the style sheet
+        self.setStyleSheet(STYLE + (icon_style(self.icon_dir.path())
+                                    if self.icon_dir.isValid() else ""))
         self._build()
         ros.state.connect(self.on_state)
-        self.select_row(0)
+        prewarm_camera()
+        if self.first_scene_row is not None:   # the usual first demo scene
+            self.bag_list.setCurrentRow(self.first_scene_row)
+        else:
+            self.select_row(0)
         self.set_idle_level()
         self.status_text("idle", "준비됨")
 
     # ---- layout ---------------------------------------------------------------
     def _build(self):
-        outer = QVBoxLayout(self)
+        # start screen: crane animation on the left, the controls on the
+        # right; while a run plays only the controls (right edge, RViz in
+        # the rest of the screen). See set_landing().
+        outer = QHBoxLayout(self)
         outer.setContentsMargins(0, 0, 0, 0)
+        outer.setSpacing(0)
+        self.hero = HeroView()
+        outer.addWidget(self.hero, 1)
         scroll = QScrollArea(widgetResizable=True)
+        self.side = scroll
+        self.landing = None
         outer.addWidget(scroll)
-        inner = QWidget()
+        inner = QWidget(objectName="inner")
         scroll.setWidget(inner)
-        root = QVBoxLayout(inner)
-        root.setSpacing(7)
-        root.addWidget(QLabel("골리앗 크레인 상황인식", objectName="h1"))
+        page = QVBoxLayout(inner)
+        page.setContentsMargins(0, 0, 0, 0)
+        page.setSpacing(0)
+        chapter = QFrame(objectName="chapter")
+        root = QVBoxLayout(chapter)       # top panel: title, risk, progress
+        root.setContentsMargins(20, 22, 20, 20)
+        root.setSpacing(0)
+        title_row = QHBoxLayout()
+        title_row.setSpacing(8)
+        corner = QFrame(objectName="corner")
+        corner.setFixedSize(12, 12)
+        title_row.addWidget(corner, alignment=Qt.AlignVCenter)
+        eyebrow = QLabel("CRANE SAFETY  ·  상황인식 시연", objectName="eyebrow")
+        title_row.addWidget(eyebrow)
+        title_row.addStretch(1)
+        root.addLayout(title_row)
+        root.addSpacing(8)
+        h1 = QLabel("골리앗 크레인 상황인식", objectName="h1")
+        root.addWidget(h1)
+        root.addSpacing(18)
+        # the title is on the start screen; the panel keeps the same
+        # content (and size) in every phase, so nothing jumps on start
+        for w in (corner, eyebrow, h1):
+            w.hide()
 
+        # the risk level: the hero, takes all spare height of the column
         self.level_box = QFrame()
         lv = QVBoxLayout(self.level_box)
-        lv.setContentsMargins(8, 6, 8, 8)
+        lv.setContentsMargins(16, 16, 16, 16)
+        lv.setSpacing(8)
         self.level_label = QLabel(alignment=Qt.AlignCenter)
         self.level_detail = QLabel(alignment=Qt.AlignCenter, wordWrap=True)
+        lv.addStretch(1)
         lv.addWidget(self.level_label)
         lv.addWidget(self.level_detail)
-        self.level_box.setMinimumHeight(
-            150 if QApplication.primaryScreen().availableGeometry().height()
-            > 900 else 118)
-        root.addWidget(self.level_box)
+        lv.addStretch(1)
+        self.hero_height = (
+            176 if QApplication.primaryScreen().availableGeometry().height()
+            > 900 else 136)
+        root.addWidget(self.level_box, 1)
+        root.addSpacing(16)
 
-        prog = QHBoxLayout()
+        card = QFrame(objectName="card")  # progress: caption, time, bar
+        prog = QVBoxLayout(card)
+        prog.setContentsMargins(0, 0, 0, 0)
+        prog.setSpacing(8)
         self.progress = QProgressBar(textVisible=False, maximum=1000)
-        self.time_label = QLabel("0:00 / 0:00")
-        prog.addWidget(self.progress, 1)
-        prog.addWidget(self.time_label)
-        root.addLayout(prog)
-        self.status = QLabel(wordWrap=True)
+        self.time_label = QLabel("0:00 / 0:00", objectName="time")
+        times = QHBoxLayout()
+        times.addWidget(QLabel("PLAYBACK", objectName="caption"),
+                        alignment=Qt.AlignBottom)
+        times.addStretch(1)
+        times.addWidget(self.time_label)
+        prog.addLayout(times)
+        prog.addWidget(self.progress)
+        root.addWidget(card)
+        root.addSpacing(10)
+        self.status = QLabel(wordWrap=True, objectName="status")
         self.status.setMinimumHeight(40)
-        self.status.setAlignment(Qt.AlignTop | Qt.AlignLeft)
+        self.status.setAlignment(Qt.AlignVCenter | Qt.AlignLeft)
         root.addWidget(self.status)
+        page.addWidget(chapter, 1)
 
-        root.addWidget(QLabel("1. 장면 고르기", objectName="section"))
+        def section(text):
+            return QLabel(text, objectName="section")
+
+        body = QFrame(objectName="body")
+        page.addWidget(body)  # takes the spare height while no risk is shown
+        self.page_layout = page
+        root = QVBoxLayout(body)          # lower panel: scene, start, settings
+        root.setContentsMargins(20, 6, 20, 16)
+        root.setSpacing(0)
+        root.addWidget(rule())
+        root.addSpacing(16)
+        root.addWidget(QLabel("SCENES", objectName="caption"))
+        root.addSpacing(8)
         self.bag_list = QListWidget()
-        for bag in DEMO_BAGS:
-            item = QListWidgetItem(bag.title)
-            item.setData(Qt.UserRole, bag.path)
-            item.setData(Qt.UserRole + 1, bag.note)
-            item.setToolTip(f"{bag.note}\n{bag.path}")
-            self.bag_list.addItem(item)
+        clip = scene_icon()
+        first_demo = None
+        for group, bags in scene_catalog():
+            head = QListWidgetItem(group)
+            head.setFlags(Qt.NoItemFlags)      # a caption, not a scene
+            head.setData(KIND_ROLE, "header")
+            self.bag_list.addItem(head)
+            for bag, kind in zip(bags, kinds_for(
+                    [f"{group} {b.title}" for b in bags])):
+                self._add_scene(clip, bag, kind)
+                if Path(bag.path) == Path(DEMO_BAGS[0].path):
+                    first_demo = self.bag_list.count() - 1
+        self.first_scene_row = first_demo
         self.bag_list.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
-        self.bag_list.setMinimumHeight(7 * 33 + 4)
+        self.bag_list.setSpacing(0)
+        self.bag_list.setIconSize(QSize(18, 18))
+        # selected scene = a tab cut out of the panel (scene_list.py)
+        self.bag_list.setItemDelegate(SceneDelegate(self.bag_list))
+        self.bag_list.setMouseTracking(True)
+        self.bag_list.setVerticalScrollBarPolicy(Qt.ScrollBarAsNeeded)
         self.bag_list.currentItemChanged.connect(self.on_select)
-        root.addWidget(self.bag_list, 1)
+        root.addWidget(self.bag_list, 1)   # takes the spare height, scrolls
+        root.addSpacing(12)
         row = QHBoxLayout()
+        row.setSpacing(6)
         self.open_btn = QPushButton("다른 bag 폴더 열기…")
         self.open_btn.clicked.connect(self.open_folder)
         self.dataset_combo = QComboBox()
@@ -647,34 +1284,45 @@ class DemoWindow(QWidget):
         self.dataset_combo.setToolTip("bag을 고르면 자동으로 정해집니다. "
                                       "맞지 않을 때만 바꾸세요.")
         self.dataset_combo.currentIndexChanged.connect(self.apply_defaults)
-        row.addWidget(self.open_btn)
-        row.addStretch(1)
-        row.addWidget(QLabel("데이터"))
-        row.addWidget(self.dataset_combo)
-        root.addLayout(row)
+        self.dataset_combo.setSizeAdjustPolicy(
+            QComboBox.AdjustToMinimumContentsLengthWithIcon)
+        self.dataset_combo.setMinimumContentsLength(3)
+        # not in the panel any more (12/10): every scene is in the list and
+        # the data kind comes from the bag; the widgets stay for the logic
         self.bag_label = QLabel(objectName="hint", wordWrap=True)
         root.addWidget(self.bag_label)
 
-        root.addWidget(QLabel("2. 시작", objectName="section"))
+        root.addSpacing(24)
+        root.addWidget(QLabel("RUN", objectName="caption"))
+        root.addSpacing(10)
         buttons = QHBoxLayout()
-        self.start_btn = QPushButton("▶  시작", objectName="start")
+        buttons.setSpacing(8)
+        self.start_btn = CraneStartButton("▶  시작", objectName="start")
+        self.start_btn.radius = 2   # same 2 px corners as the other buttons
         self.stop_btn = QPushButton("■  정지", objectName="stop")
         self.start_btn.clicked.connect(self.start)
         self.stop_btn.clicked.connect(self.stop)
         buttons.addWidget(self.start_btn, 2)
         buttons.addWidget(self.stop_btn, 1)
         root.addLayout(buttons)
+        root.addSpacing(16)
 
         adv = QWidget()
         form = QFormLayout(adv)
-        form.setContentsMargins(4, 0, 0, 0)
+        form.setContentsMargins(0, 4, 0, 12)
+        form.setHorizontalSpacing(16)
+        form.setVerticalSpacing(4)
+        form.setLabelAlignment(Qt.AlignLeft | Qt.AlignVCenter)
         self.rate = QDoubleSpinBox(decimals=2, minimum=0.1, maximum=10.0,
                                    singleStep=0.1)
+        self.rate.setAlignment(Qt.AlignCenter)
+        self.rate.setMinimumWidth(152)
         self.rate_note = QLabel(objectName="hint")
         rate_row = QHBoxLayout()
+        rate_row.setSpacing(12)
         rate_row.addWidget(self.rate)
         rate_row.addWidget(self.rate_note, 1)
-        form.addRow("재생 배속", rate_row)
+        form.addRow(QLabel("재생 배속", objectName="field"), rate_row)
         self.loop = QCheckBox("끝나면 처음부터 다시 재생")
         self.camera = QCheckBox("카메라 인식 (YOLO)")
         self.fusion = QCheckBox("카메라–LiDAR 퓨전과 영상 표시")
@@ -686,14 +1334,32 @@ class DemoWindow(QWidget):
         self.sysrec.toggled.connect(self._sysrec_toggled)
         for box in (self.loop, self.camera, self.fusion, self.rviz,
                     self.sysrec):
-            form.addRow("", box)
+            form.addRow(box)         # full width: fits a 360 px column
         self.adv_note = QLabel(objectName="hint", wordWrap=True)
-        form.addRow("", self.adv_note)
-        root.addWidget(Collapsible("고급 설정", adv))
+        form.addRow(self.adv_note)
+        # advanced settings and the log view are not shown (defaults
+        # apply; the log still goes to the log file)
+        self._hidden = [Collapsible("고급 설정", adv)]
         self.log = QPlainTextEdit(readOnly=True)
         self.log.setMaximumBlockCount(4000)
         self.log.setMinimumHeight(180)
-        root.addWidget(Collapsible("로그 보기", self.log))
+        self._hidden.append(Collapsible("로그 보기", self.log))
+        # The scene list reaches the panel's left edge (its selected tab
+        # opens into the page); everything else keeps the 20 px inset.
+        root.setContentsMargins(0, 6, 20, 16)
+        for i in range(root.count()):
+            it = root.itemAt(i)
+            w, lay = it.widget(), it.layout()
+            if lay is not None:
+                m = lay.contentsMargins()
+                lay.setContentsMargins(20, m.top(), m.right(), m.bottom())
+            elif w is not None and w is not self.bag_list:
+                holder = QWidget()
+                hl = QHBoxLayout(holder)
+                hl.setContentsMargins(20, 0, 0, 0)
+                hl.setSpacing(0)
+                root.replaceWidget(w, holder)
+                hl.addWidget(w)
         self.busy_widgets = [self.bag_list, self.open_btn, self.dataset_combo,
                              adv]
         self.update_buttons()
@@ -739,22 +1405,66 @@ class DemoWindow(QWidget):
     # ---- display -------------------------------------------------------------
     def show_level(self, key, title, detail=""):
         bg, fg = LEVEL_STYLE[key]
-        self.level_box.setStyleSheet(
-            f"QFrame {{ background: {bg}; border-radius: 12px; }}"
-            f"QLabel {{ background: transparent; color: {fg}; }}")
-        size = 60 if len(title) <= 2 else 40
-        self.level_label.setText(
-            f"<span style='font-size:{size}px; font-weight:bold'>{title}</span>")
-        self.level_detail.setText(
-            f"<span style='font-size:16px'>{detail}</span>")
+        border = LEVEL_BORDER.get(key)
+        # A risk level (NORMAL..FAULT) is the hero: a big block of the band
+        # colour taking all spare height. IDLE / PREP are only a slim bar
+        # (left marker, small type) so the column looks calm between runs.
+        hero = border is None
+        lv = self.level_box.layout()
+        if hero:
+            lv.setDirection(QVBoxLayout.TopToBottom)
+            lv.setContentsMargins(20, 20, 20, 20)
+            lv.setSpacing(8)
+            for i, k in enumerate((1, 0, 0, 1)):
+                lv.setStretch(i, k)
+            # the big signal is the banner above RViz; here a fixed block
+            self.level_box.setFixedHeight(self.hero_height)
+            align = Qt.AlignCenter
+            self.level_box.setStyleSheet(
+                f"QFrame {{ background: {bg}; border-radius: 2px; "
+                "border: none; }"
+                f"QLabel {{ background: transparent; color: {fg}; "
+                "border: none; }")
+            size = 72 if len(title) <= 2 else 48
+            title_html = (f"<span style='font-size:{size}px; "
+                          f"font-weight:bold'>{title}</span>")
+            detail_html = (f"<span style='font-size:22px; "
+                           f"font-weight:bold'>{detail}</span>")
+        else:
+            lv.setDirection(QVBoxLayout.LeftToRight)
+            lv.setContentsMargins(20, 0, 20, 0)
+            lv.setSpacing(14)
+            for i, k in enumerate((0, 0, 1, 0)):
+                lv.setStretch(i, k)
+            self.level_box.setFixedHeight(76)
+            align = Qt.AlignLeft | Qt.AlignVCenter
+            self.level_box.setStyleSheet(
+                f"QFrame {{ background: {bg}; border-radius: 2px; "
+                f"border: 1px solid {border}; }}"
+                f"QLabel {{ background: transparent; color: {fg}; "
+                "border: none; }")
+            title_html = (f"<span style='font-size:24px; "
+                          f"font-weight:bold'>{title}</span>")
+            dim = "#a7a7a7" if key == "IDLE" else fg
+            detail_html = (f"<span style='font-size:18px; color:{dim}'>"
+                           f"{detail}</span>")
+        self.level_label.setAlignment(align)
+        self.level_detail.setAlignment(align)
+        self.banner.set_level(key, title, detail)
+        self.page_layout.setStretch(0, 0)
+        self.page_layout.setStretch(1, 1)
+        self.level_label.setText(title_html)
+        self.level_detail.setText(detail_html)
         self.level_key = key
 
     def set_idle_level(self, detail="장면을 고르고 시작을 누르세요"):
         self.show_level("IDLE", "대기", detail)
 
     def status_text(self, kind, text):
-        color = {"idle": "#9aa0a6", "busy": "#8ab4f8", "run": "#81c995",
-                 "warn": "#fdd663", "error": "#f28b82"}[kind]
+        color = {"idle": "#a7a7a7", "busy": "#ffffff", "run": ACCENT,
+                 "warn": "#ef9100", "error": "#ff5a5a"}[kind]
+        bg, mark = STATUS_CHIP[kind]
+        self.status.setStyleSheet(f"background: {bg};")
         icon = {"idle": "●", "busy": "◌", "run": "▶", "warn": "⚠",
                 "error": "⚠"}[kind]
         self.status.setText(f"<span style='color:{color}'>{icon} {text}</span>")
@@ -783,16 +1493,95 @@ class DemoWindow(QWidget):
             except (OSError, ValueError):
                 pass
 
+    def set_landing(self, on):
+        """Start screen (whole screen, crane animation + controls) or the
+        run layout (controls only, right edge; RViz in the rest)."""
+        if on == self.landing:
+            return
+        self.landing = on
+        area = self.screen().availableGeometry()
+        frame_w = self.frameGeometry().width() - self.geometry().width()
+        frame_h = self.frameGeometry().height() - self.geometry().height()
+        width = window_width(area)
+        # The panel keeps its width in both layouts and sits at the right
+        # edge: if a window manager refuses the resize below (GNOME keeps a
+        # window it auto-maximized at start), the panel still shows whole.
+        self.side.setFixedWidth(width)
+        self.layout().setAlignment(self.side, Qt.AlignRight)
+        if self.windowState() & (Qt.WindowMaximized | Qt.WindowFullScreen):
+            self.setWindowState(Qt.WindowNoState)   # else resize is ignored
+        if on:
+            self.hero.show()
+            self.setGeometry(area.left() + frame_w // 2,
+                             area.top() + frame_h - frame_w // 2,
+                             area.width() - frame_w, area.height() - frame_h)
+        else:
+            self.hero.stop()          # no CPU for the animation while running
+            self.hero.hide()
+            self.layout().activate()   # drop the start screen's min width
+            self.setGeometry(area.right() + 1 - width - frame_w // 2,
+                             area.top() + frame_h - frame_w // 2, width,
+                             area.height() - frame_h)
+
+    def resume_hero(self):
+        """hero.start() once no RViz of ours is left (checked every 0.5 s)."""
+        if self.phase != "idle" or self.closing or not self.landing:
+            return
+        try:
+            left = subprocess.run(["pgrep", "-u", str(os.getuid()), "-x",
+                                   "rviz2"], capture_output=True,
+                                  timeout=2).returncode == 0
+        except (OSError, subprocess.SubprocessError):
+            left = False
+        if left:
+            QTimer.singleShot(500, self.resume_hero)
+        else:
+            self.hero.start()
+
     def update_buttons(self):
         idle = self.phase == "idle"
+        # the panel stays where it is; on the left the crane picture stays
+        # (still while preparing) until RViz takes its place
+        self.set_landing(not self.closing and self.phase in
+                         ("idle", "preread", "launching"))
+        if self.phase in ("idle", "stopping"):
+            self.loading.stop()
+        # The crane animation stops the moment 시작 is pressed and plays
+        # again only once RViz and every node of the run have exited
+        # (user 12/10: no animation next to the recognition programs).
+        if idle and not self.closing:
+            self.resume_hero()
+        else:
+            self.hero.stop()
         self.start_btn.setEnabled(idle and self.bag is not None)
+        # the crane yard plays in the button while preparing (only until
+        # the run starts; user 12/10: keep this one)
+        self.start_btn.set_busy(self.phase in ("preread", "launching"))
+        self.banner.setVisible(
+            SHOW_BANNER and self.phase in ("launching", "running", "stopping")
+            and self.rviz.isChecked() and not self.closing)
         self.stop_btn.setEnabled(not idle and self.phase != "stopping")
         for w in self.busy_widgets:
             w.setEnabled(idle)
 
     # ---- selection -----------------------------------------------------------
+    def _add_scene(self, icon, bag, kind):
+        item = QListWidgetItem(icon, bag.title)
+        item.setData(KIND_ROLE, kind)
+        item.setData(Qt.UserRole, bag.path)
+        item.setData(Qt.UserRole + 1, bag.note)
+        item.setToolTip(f"{bag.note}\n{bag.path}")
+        self.bag_list.addItem(item)
+        return item
+
+    def scene_rows(self):
+        return [i for i in range(self.bag_list.count())
+                if self.bag_list.item(i).flags() & Qt.ItemIsSelectable]
+
     def select_row(self, row):
-        self.bag_list.setCurrentRow(row)
+        """row = n-th scene (captions not counted)."""
+        rows = self.scene_rows()
+        self.bag_list.setCurrentRow(rows[row])
 
     def on_select(self, item, _prev=None):
         if item is None:
@@ -804,7 +1593,7 @@ class DemoWindow(QWidget):
             self.bag = self.info_cache[path]
         except (OSError, ValueError, sqlite3.Error) as exc:
             self.bag = None
-            self.bag_label.setText(f"<span style='color:#f28b82'>{exc}</span>")
+            self.bag_label.setText(f"<span style='color:#ff5a5a'>{exc}</span>")
             self.update_buttons()
             return
         self.dataset_combo.blockSignals(True)
@@ -833,17 +1622,24 @@ class DemoWindow(QWidget):
         self.camera.setChecked(not real)
         self.fusion.setChecked(not real)
         self.fusion.setEnabled(not real)
-        self.adv_note.setText("실측 데이터는 LiDAR만 실행합니다 "
-                              "(카메라·퓨전·영상 표시 끔)." if real else "")
+        if not real:
+            self.adv_note.setText("")
+        elif self.real_video():       # SSD copy: raw video is shown too
+            self.adv_note.setText("실측 데이터는 LiDAR로만 인식합니다 "
+                                  "(카메라 인식·퓨전 끔, 원본 영상은 표시).")
+        else:
+            self.adv_note.setText("실측 데이터는 LiDAR만 실행합니다 "
+                                  "(카메라·퓨전·영상 표시 끔).")
         auto = "bag에서 자동으로 정함" if not self.dataset_combo.currentData() \
             else "직접 고름"
         what = (f"데이터: {ds.label} ({auto})" if ds else
-                "<span style='color:#f28b82'>데이터 종류를 알 수 없습니다. "
+                "<span style='color:#ff5a5a'>데이터 종류를 알 수 없습니다. "
                 "오른쪽 '데이터'에서 골라 주세요.</span>")
         item = self.bag_list.currentItem()
         note = item.data(Qt.UserRole + 1) if item is not None else None
+        self.hero.set_scene(item.text() if item is not None else "", note)
         self.bag_label.setText(
-            (f"<span style='color:#e8eaed'>{note}</span><br>" if note else "")
+            (f"<span style='color:#e6e6e6'>{note}</span><br>" if note else "")
             + f"{what} · 길이 {fmt_time(self.bag.sensor_s)} · "
             f"{self.bag.size / 1e9:.1f} GB")
         self.set_progress(0, self.bag.sensor_s * self.bag.realtime_rate
@@ -902,18 +1698,29 @@ class DemoWindow(QWidget):
         self.update_buttons()
         self.show_level("PREP", "준비 중", "데이터를 미리 읽고 있습니다")
         self.status_text("busy", "준비 중: 데이터 미리 읽는 중")
-        self.preread = Preread(self.bag.files)
+        self.preread = (Unpack(self.bag) if self.bag.packed is not None
+                        else Preread(self.bag.files))
         self.preread.progress.connect(self.on_preread_progress)
         self.preread.done.connect(self.on_preread_done)
         self.preread.start()
 
     def on_preread_progress(self, frac, left):
         self.status.setText(
-            f"<span style='color:#8ab4f8'>◌ 준비 중: 데이터 미리 읽는 중 "
+            f"<span style='color:#ffffff'>◌ 준비 중: 데이터 미리 읽는 중 "
             f"({frac * 100:.0f}%, 약 {fmt_time(left)} 남음)</span>")
 
     def on_preread_done(self, ok, error, seconds):
+        # done is emitted from run(): the thread may still be finishing.
+        # Keep the object until it has (dropping the last reference to a
+        # running QThread aborts the process: seen 12/10 after a 109 s
+        # USB read).
+        old = self.preread
         self.preread = None
+        if isinstance(old, QThread) and not old.isFinished():
+            self.finished_threads.append(old)
+            old.finished.connect(
+                lambda t=old: self.finished_threads.remove(t)
+                if t in self.finished_threads else None)
         if self.run_record is not None:
             self.run_record["preread_s"] = round(seconds, 1)
         self.write_log(f"[창] 미리 읽기 {'끝' if ok else '중단'}: "
@@ -949,14 +1756,21 @@ class DemoWindow(QWidget):
             f"enable_overlay:={str(fusion).lower()}",
         ]
         if fusion:
-            overlay = ["stabilize:=true"]
+            # clean: short Korean labels, no debug text; the risk level is
+            # shown once, in the banner above RViz, not in the image too
+            overlay = ["stabilize:=true", "clean:=true", "risk_band:=false"]
             if self.overlay_draw_log:      # test hook
                 overlay.append(f"draw_log:={self.overlay_draw_log}")
             args += [f"fusion_overrides:=max_wait_s:={FUSION_MAX_WAIT_S:g}",
                      "overlay_overrides:=" + " ".join(overlay)]
+        args.append("risk_overrides:=short_labels:=true")  # 3D: "person 4.5m"
         play_args = ["-d", f"{PLAY_DELAY_S:g}"]
+        real_video = real and self.real_video()
         if real:
-            args += REAL_LAUNCH_ARGS[:3]
+            topics = REAL_LAUNCH_ARGS[0]
+            if real_video:
+                topics += " " + REAL_IMAGE_TOPIC
+            args += [topics] + REAL_LAUNCH_ARGS[1:3]
             play_args += REAL_LAUNCH_ARGS[3].split(":=", 1)[1].split()
             args.append("bag_delay_s:=8.0")
         elif camera:
@@ -964,25 +1778,54 @@ class DemoWindow(QWidget):
         if loop:
             play_args.append("--loop")
         args.append("bag_play_args:=" + " ".join(play_args))
+        # playback starts once the nodes are ready (see on_line), the
+        # bag_delay_s above is only the longest wait (12/10: the camera
+        # model is ready 3-10 s after launch, the fixed wait was 15 s)
+        RUNTIME.mkdir(parents=True, exist_ok=True)
+        for old in RUNTIME.glob("bag_ready_*"):
+            old.unlink(missing_ok=True)
+        self.ready_file = RUNTIME / f"bag_ready_{self.session}"
+        self.ready_wait_camera = camera and not real
+        self.ready_t0 = None
+        args.append(f"bag_ready_file:={self.ready_file}")
         if self.rviz.isChecked():
             cfg = RUNTIME / "crane_safety_demo.rviz"
-            self.layout_windows(cfg, real)
+            self.layout_windows(cfg, real, real_video)
             args += ["rviz:=true", f"rviz_config:={cfg}"]
         return ["ros2", "launch", str(REPO / "launch" / "crane_safety.launch.py")
                 ] + args
 
-    def layout_windows(self, cfg, real):
-        """Window on the right edge, RViz in the rest of the screen."""
+    def real_video(self):
+        """Play the real recording's camera images too, only from the SSD
+        copy: from the USB disk, reading the images made the player fall
+        behind and lose 1-4 scans per bag (tools/run_real_bags.sh). From the
+        SSD all 523 scans of the near-pass bag arrived, same risk levels as
+        without images (2026-12-10)."""
+        if self.bag.packed is not None:     # unpacked into RAM: faster still
+            return True
+        try:
+            self.bag.bag_dir.relative_to(SSD_BAGS)
+            return True
+        except ValueError:
+            return False
+
+    def layout_windows(self, cfg, real, real_video=False):
+        """RViz (and the risk banner) in the screen left of the panel; the
+        window itself is placed by set_landing()."""
         area = self.screen().availableGeometry()
         frame_w = self.frameGeometry().width() - self.geometry().width()
         frame_h = self.frameGeometry().height() - self.geometry().height()
         width = window_width(area)
-        self.setGeometry(area.right() + 1 - width - frame_w // 2,
-                         area.top() + frame_h - frame_w // 2, width,
-                         area.height() - frame_h)
-        write_rviz_config(cfg, area.left(), area.top(),
-                          area.width() - width - frame_w,
-                          area.height() - frame_h, real)
+        rviz_w = area.width() - width - frame_w
+        # risk banner on top of the RViz area, RViz below it
+        self.banner.setGeometry(area.left(), area.top(), rviz_w,
+                                max(1, BANNER_H))
+        if self.bag is not None:
+            self.banner.set_scene(self.bag_list.currentItem().text()
+                                  if self.bag_list.currentItem() else "")
+        write_rviz_config(cfg, area.left(), area.top() + BANNER_H,
+                          rviz_w, area.height() - frame_h - BANNER_H,
+                          real, real_video)
 
     def launch(self):
         cmd = self.launch_command()
@@ -995,7 +1838,7 @@ class DemoWindow(QWidget):
         self.phase = "launching"
         self.update_buttons()
         self.show_level("PREP", "준비 중", "인식 프로그램을 켜는 중")
-        wait = "약 15초" if self.camera.isChecked() and not self.is_real() \
+        wait = "약 5~10초" if self.camera.isChecked() and not self.is_real() \
             else "몇 초"
         self.status_text("busy", f"준비 중: 인식 프로그램을 켜는 중 ({wait})")
         self.got_state = False
@@ -1016,10 +1859,42 @@ class DemoWindow(QWidget):
             return
         self.run.line.connect(self.on_line)
         self.run.exited.connect(self.on_exit)
+        # loading animation in the RViz camera panel until the first frame
+        real = self.is_real()
+        topic = ("/rgb" if self.real_video() else None) if real else \
+            ("/fusion/overlay" if self.fusion.isChecked()
+             and self.camera.isChecked() else None)
+        if topic and self.rviz.isChecked():
+            self.loading.start(topic)
 
     # ---- running ---------------------------------------------------------------
+    READY_MIN_S = 3.0   # RViz and the LiDAR nodes subscribe within this
+
+    def check_ready(self, text=""):
+        """Create the ready file (playback starts) once every node is up:
+        the camera model has warmed up (when used) and READY_MIN_S passed."""
+        f = getattr(self, "ready_file", None)
+        if f is None or self.phase != "launching" or f.exists():
+            return
+        if self.ready_t0 is None:
+            self.ready_t0 = time.monotonic()
+        if "/rgb -> /camera/detections" in text:
+            self.ready_wait_camera = False
+        left = self.READY_MIN_S - (time.monotonic() - self.ready_t0)
+        if self.ready_wait_camera:
+            return
+        if left > 0:
+            QTimer.singleShot(int(left * 1000) + 50, self.check_ready)
+            return
+        try:
+            f.touch()
+            self.write_log("[창] 인식 프로그램 준비됨: 재생 시작")
+        except OSError:
+            pass               # the launch file plays after bag_delay_s
+
     def on_line(self, text):
         self.write_log(text)
+        self.check_ready(text)
         rec = self.run_record
         if "Traceback (most recent call last)" in text and rec is not None:
             rec["tracebacks"] += 1
@@ -1232,6 +2107,7 @@ class DemoWindow(QWidget):
 
     def after_stop(self):
         if self.closing:
+            self.banner.hide()
             self.stop_sysrec()
             self.ros.close()
             QApplication.quit()
@@ -1240,6 +2116,7 @@ class DemoWindow(QWidget):
     def closeEvent(self, event):
         if self.phase == "idle":
             self.closing = True
+            clear_ram_bags()           # unpacked scenes free the RAM
             self.stop_sysrec()
             self.ros.close()
             event.accept()
@@ -1354,12 +2231,14 @@ def main():
     args = ap.parse_args()
     app = QApplication(sys.argv[:1])
     app.setApplicationName("crane_demo")
+    icon = REPO / "demo" / "assets" / "crane_icon.png"
+    if icon.exists():
+        from PyQt5.QtGui import QIcon
+        app.setWindowIcon(QIcon(str(icon)))
     ros = RosWatcher()
     win = DemoWindow(ros, args.log_file, args.overlay_draw_log)
     area = app.primaryScreen().availableGeometry()
-    width = window_width(area)
-    win.setGeometry(area.right() - width + 1, area.top(), width,
-                    area.height())
+    win.setGeometry(area)        # start screen: whole screen (set_landing)
     win.show()
     if win.sysrec.isChecked():
         win.start_sysrec()

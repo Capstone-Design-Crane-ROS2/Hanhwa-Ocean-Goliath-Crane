@@ -92,6 +92,8 @@ class FusionOverlayNode(Node):
         self.tf_max_age = float(
             self.declare_parameter("tf_max_latest_age_s", 0.1).value)
         self.risk_band = bool(self.declare_parameter("risk_band", True).value)
+        # clean (demo screen): short Korean labels only, no debug text
+        self.clean = bool(self.declare_parameter("clean", False).value)
         self.risk_state = None
         self.images = OrderedDict()
         self.waiting = OrderedDict()
@@ -190,16 +192,18 @@ class FusionOverlayNode(Node):
             vis = draw_frame(np.ascontiguousarray(bgr), objects,
                              self.get_camera(frame["camera_stamp_ns"]),
                              header_lines(frame, plan.note if plan else ""),
-                             self.scale)
+                             self.scale, clean=self.clean)
         elif plan.kind == "keep" and self.last_vis is not None:
             vis = self.last_vis.copy()
-            cv2.putText(vis, f"{frame['camera_stamp_ns'] / 1e9:.3f} timeout "
-                        "- previous image", (8, vis.shape[0] - 10),
-                        cv2.FONT_HERSHEY_SIMPLEX, 0.45, (200, 200, 200), 1,
-                        cv2.LINE_AA)
+            if not self.clean:
+                cv2.putText(vis, f"{frame['camera_stamp_ns'] / 1e9:.3f} timeout "
+                            "- previous image", (8, vis.shape[0] - 10),
+                            cv2.FONT_HERSHEY_SIMPLEX, 0.45, (200, 200, 200),
+                            1, cv2.LINE_AA)
         else:   # warmup, or timeout before anything was drawn
             vis = draw_frame(np.ascontiguousarray(bgr), [], None,
-                             header_lines(frame, plan.note), self.scale)
+                             header_lines(frame, plan.note), self.scale,
+                             clean=self.clean)
             if plan.kind == "warmup":
                 draw_notice(vis, "준비 중", "재생 시작 직후 2초")
         if plan is not None and plan.kind == "draw":
