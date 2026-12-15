@@ -1,0 +1,13 @@
+# LiDAR 학습 폴더: 코드만 저장소에 둡니다. 데이터, 학습 결과, 가중치, 로그, 따로 설치한 패키지는 제외합니다.
+data/
+runs/
+logs/
+results/
+pylibs/
+team_repo/
+release/*
+!release/lidar_models.py
+!release/notes.md
+STOP_GPU
+*.pt
+*.log
