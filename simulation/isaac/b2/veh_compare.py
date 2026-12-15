@@ -1,5 +1,5 @@
 """Side-by-side crops (original | Isaac) of every non-person object at one MEASURING frame, with crop PSNR and
-mean colour.  capstone_yolo\venv\Scripts\python.exe b2\veh_compare.py [tag] -> out/compare_b2/veh_compare_<tag>.jpg"""
+mean colour.  ../../training/yolo/venv/Scripts/python.exe b2/veh_compare.py [tag] -> out/compare_b2/veh_compare_<tag>.jpg"""
 import glob, json, os, sys
 import numpy as np
 from PIL import Image, ImageDraw

@@ -1,5 +1,5 @@
 """Offline check of lidar_model on the existing Isaac bags: beam-by-beam agreement with the original before / after.
-  capstone_yolo\venv\Scripts\python.exe b2\lidar_eval.py [keys]"""
+  ../../training/yolo/venv/Scripts/python.exe b2/lidar_eval.py [keys]"""
 import glob, json, os, sys
 import numpy as np
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))

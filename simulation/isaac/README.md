@@ -176,7 +176,8 @@ PYTHONPATH=$CAPSTONE_LIDAR/pylibs $PY b2/perception.py
    `make_bag.py`는 bag 옆에 프레임별 Isaac 사람 박스 `labels_isaac.json`을 씁니다(`training/yolo/build_real19.py`가 정확 라벨로 사용).
 6. **독립 검증** (`real/verify/`)
    ```bash
-   bash real/verify/verify_v8_1.sh         # 형식(format), LiDAR(lidar), 카메라(camera) 검증
+   bash real/verify/verify_v8_1.sh         # v8.1 카메라(camera)·LiDAR(lidar) 재검증, 기본 S03 S07 S08 (SC="..."로 바꿈)
+   RB_PY=<rosbags가 있는 python> bash real/verify/format/run_verify.sh [S01 ...]   # bag 형식(format) 검증
    ```
 
 ## 위험 표시 (`risk_viz/`)

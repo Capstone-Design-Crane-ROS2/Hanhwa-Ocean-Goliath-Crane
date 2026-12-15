@@ -6,7 +6,7 @@ was observed, how often it returned, the median range and a robust spread. lidar
 leave-one-out (the model for a bag never uses that bag), so the background a bag gets is the one measured in the
 other recordings of the same site, just as the camera plate is.
 
-  capstone_yolo\venv\Scripts\python.exe b2\lidar_bg.py   -> b2/lidar_bg.npz
+  ../../training/yolo/venv/Scripts/python.exe b2/lidar_bg.py   -> b2/lidar_bg.npz
 """
 import glob, json, os, sys
 import numpy as np
