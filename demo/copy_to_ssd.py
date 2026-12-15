@@ -96,8 +96,13 @@ def pack_dir(src, dst):
 
 
 def main(argv):
-    scenes = [(g, b, _find_bag_dir(b.path))
-              for g, bags in scene_catalog() for b in bags]
+    scenes = []
+    for g, bags in scene_catalog():
+        for b in bags:
+            try:
+                scenes.append((g, b, _find_bag_dir(b.path)))
+            except OSError as e:      # renamed folder, USB not mounted, ...
+                print(f"{g} | {b.title}: 건너뜀 ({e})")
     if "--remove" in argv:
         for g, bag, src in scenes:
             local = SSD_BAGS / src.relative_to(DATA)

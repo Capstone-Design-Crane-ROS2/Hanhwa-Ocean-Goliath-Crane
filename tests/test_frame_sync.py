@@ -57,6 +57,28 @@ class FrameAssemblerTest(unittest.TestCase):
         self.assertEqual(frames[100].status, "lidar_only")
         self.assertEqual(frames[100].objects, "objs")
 
+    def test_late_detection_is_not_a_second_frame(self):
+        asm = FrameAssembler(max_wait_s=0.5)
+        lidar(asm, 100, 0.0)
+        (frame,) = asm.poll(0.6)               # detection did not come
+        self.assertEqual(frame.status, "lidar_only")
+        asm.add_detections(100, "late", 0.7)   # arrives just after
+        lidar(asm, 200, 0.7)
+        asm.add_detections(200, "d200", 0.7)
+        frames = asm.poll(0.7)
+        self.assertEqual([(f.camera_stamp, f.status) for f in frames],
+                         [(200, "full")])
+        self.assertEqual(asm.counts["late_input"], 1)
+
+    def test_same_stamp_after_bag_loop_is_a_new_frame(self):
+        asm = FrameAssembler(max_wait_s=0.5)
+        lidar(asm, 100, 0.0)
+        asm.add_detections(100, "d", 0.0)
+        self.assertEqual(asm.poll(0.0)[0].status, "full")
+        lidar(asm, 100, 3.0)                   # the bag starts again
+        asm.add_detections(100, "d", 3.0)
+        self.assertEqual([f.status for f in asm.poll(3.0)], ["full"])
+
     def test_timeout(self):
         asm = FrameAssembler(max_wait_s=0.5)
         asm.add_detections(100, "d", 0.0)

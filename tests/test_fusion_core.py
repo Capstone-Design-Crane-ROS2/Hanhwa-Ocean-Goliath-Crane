@@ -73,6 +73,17 @@ class FuseFrameTest(unittest.TestCase):
         self.assertIsNone(object_to_dict(result.objects[0])
                           ["front_distance_m"])
 
+    def test_front_distance_is_nearest_to_the_plane(self):
+        # The point nearest the sensor (8, 0) is 6 m from the plane x = 2,
+        # but the object reaches x = 5 further to the side: 3 m.
+        from dataclasses import replace
+        from crane_boundary import PlaneBoundary
+        pts = np.vstack([person(8.0, 0.0), person(5.0, -10.0)])
+        cfg = replace(config(), front=PlaneBoundary((2.0, 0.0), (1.0, 0.0)))
+        result = fuse_frame([pts], [7], [], CAMERA, IDENTITY, cfg)
+        (obj,) = result.objects
+        self.assertAlmostEqual(obj.front_distance, 3.0)
+
     def test_fused_camera_only_lidar_only(self):
         p1 = person(10.0, 0.0)
         p2 = person(20.0, 5.0)       # LiDAR only, in zone, in view

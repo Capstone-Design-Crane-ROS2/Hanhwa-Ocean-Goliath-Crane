@@ -56,9 +56,19 @@ class FrameAssembler:
         self.latest_sync_camera: Optional[int] = None
         self.latest_det_camera: Optional[int] = None
         self.counts: Dict[str, int] = {}
+        # camera stamp -> wall time it was emitted. A detection or
+        # merge_sync for that stamp arriving within max_wait_s after it is a
+        # late input and is dropped, so a frame is not published twice. A
+        # later one is a new frame with the same stamp (bag loop restart).
+        self.emitted: Dict[int, float] = {}
+        self._now = 0.0
 
     # ---- inputs -----------------------------------------------------------
     def _pending(self, camera_stamp, wall):
+        done = self.emitted.get(camera_stamp)
+        if done is not None and wall - done <= self.max_wait_s:
+            self.counts["late_input"] = self.counts.get("late_input", 0) + 1
+            return None
         p = self.pending.get(camera_stamp)
         if p is None:
             p = self.pending[camera_stamp] = Pending(camera_stamp, wall)
@@ -66,12 +76,16 @@ class FrameAssembler:
 
     def add_detections(self, camera_stamp, detections, wall):
         p = self._pending(int(camera_stamp), wall)
+        if p is None:
+            return
         p.detections, p.det_wall = detections, wall
         if self.latest_det_camera is None or camera_stamp > self.latest_det_camera:
             self.latest_det_camera = int(camera_stamp)
 
     def add_sync(self, camera_stamp, lidar_stamp, wall):
         p = self._pending(int(camera_stamp), wall)
+        if p is None:
+            return
         p.lidar_stamp = int(lidar_stamp)
         self.lidar_walls.setdefault(int(lidar_stamp), {})["sync"] = wall
         if (self.latest_sync_camera is None
@@ -98,6 +112,9 @@ class FrameAssembler:
         if p.det_wall is not None:
             walls["detections"] = p.det_wall
         del self.pending[p.camera_stamp]
+        self.emitted[p.camera_stamp] = self._now
+        while len(self.emitted) > 4 * self.max_frames:
+            del self.emitted[next(iter(self.emitted))]
         self.counts[status] = self.counts.get(status, 0) + 1
         return ReadyFrame(status, p.camera_stamp, p.lidar_stamp,
                           p.detections if status in ("full", "camera_only")
@@ -109,6 +126,7 @@ class FrameAssembler:
                           walls, reason)
 
     def poll(self, now_wall) -> List[ReadyFrame]:
+        self._now = now_wall
         out = []
         for stamp in sorted(self.pending):
             p = self.pending[stamp]

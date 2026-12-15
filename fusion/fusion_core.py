@@ -203,6 +203,10 @@ def _positions(obj, pts_world, sensor_world, size, config, cls):
         pts_world, sensor_world)
     obj.nearest_distance = float(np.min(np.linalg.norm(
         pts_world - sensor_world, axis=1)))
+    if config.front is not None:
+        # nearest to the crane front plane (same as the risk path: the
+        # object's box corners), not the point nearest the sensor
+        obj.front_distance = float(config.front.distance(lo, hi))
     disabled = cls in config.no_correction
     corr = correct_center(pts_world, sensor_world,
                           None if disabled else size, config.correction,
@@ -330,9 +334,4 @@ def fuse_frame(object_points, lidar_ids, detections: List[Detection], camera,
             obj.points_world = pts
         objects.append(obj)
         counts["lidar_only"] += 1
-    if config.front is not None:
-        for obj in objects:
-            if obj.nearest_point is not None:
-                p = np.asarray(obj.nearest_point, dtype=np.float64)
-                obj.front_distance = float(config.front.distance(p, p))
     return FusionResult(objects, counts)
