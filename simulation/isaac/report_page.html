@@ -1,0 +1,258 @@
+<title>캡스톤 Isaac 재현</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@400;500&family=IBM+Plex+Sans+KR:wght@400;500;600;700&display=swap">
+<style>
+/* Layout: lab notebook for a sim-to-real check. Summary strip, scenario table, then per-scenario camera swipe + BEV overlay + per-object counts. */
+:root {
+  --bg: #f4f6f7; --panel: #ffffff; --ink: #15191d; --muted: #5a636c; --faint: #8b949c; --line: #dde2e6;
+  --orig: #8e979f; --isaac: #e0601f; --box: #2a78d6; --ok: #1a8f63; --okbg: #e3f4ec;
+  --warn-bg: #fff4dd; --warn-ink: #6b4a00; --warn-line: #f0d08a;
+  --sans: "IBM Plex Sans KR", "Apple SD Gothic Neo", "Malgun Gothic", system-ui, sans-serif;
+  --mono: "IBM Plex Mono", ui-monospace, "Cascadia Mono", Consolas, monospace;
+}
+@media (prefers-color-scheme: dark) { :root:not([data-theme="light"]) {
+  --bg: #0f1215; --panel: #171b1f; --ink: #eef1f3; --muted: #a0a9b1; --faint: #6f7880; --line: #2a3036;
+  --orig: #6f7a84; --isaac: #f07a3a; --box: #4b95ee; --ok: #3cc28e; --okbg: #143528;
+  --warn-bg: #2b2310; --warn-ink: #f1d18a; --warn-line: #5a4613; color-scheme: dark } }
+:root[data-theme="dark"] {
+  --bg: #0f1215; --panel: #171b1f; --ink: #eef1f3; --muted: #a0a9b1; --faint: #6f7880; --line: #2a3036;
+  --orig: #6f7a84; --isaac: #f07a3a; --box: #4b95ee; --ok: #3cc28e; --okbg: #143528;
+  --warn-bg: #2b2310; --warn-ink: #f1d18a; --warn-line: #5a4613; color-scheme: dark }
+body { background: var(--bg); color: var(--ink); font-family: var(--sans); font-size: 14px; line-height: 1.5; }
+.wrap { max-width: 1280px; margin: 0 auto; padding-inline: 20px; padding-block: 24px 48px; display: grid; gap: 18px; }
+h1 { font-size: 22px; font-weight: 700; margin: 0; text-wrap: balance; }
+h2 { font-size: 15px; font-weight: 600; margin: 0; }
+.sub { color: var(--muted); margin: 4px 0 0; max-width: 80ch; }
+.eyebrow { font-family: var(--mono); font-size: 11px; letter-spacing: .08em; text-transform: uppercase; color: var(--faint); }
+.mono { font-family: var(--mono); font-variant-numeric: tabular-nums; }
+.stats { display: flex; flex-wrap: wrap; gap: 8px 32px; }
+.stat { display: grid; }
+.stat .v { font-family: var(--mono); font-size: 20px; font-weight: 500; font-variant-numeric: tabular-nums; }
+.stat .k { font-size: 12px; color: var(--muted); }
+.panel { background: var(--panel); border: 1px solid var(--line); border-radius: 8px; padding: 14px; display: grid; gap: 10px; min-width: 0; }
+.phead { display: flex; flex-wrap: wrap; align-items: baseline; justify-content: space-between; gap: 6px 12px; }
+.tablewrap { overflow-x: auto; }
+table { border-collapse: collapse; width: 100%; font-size: 12.5px; }
+th { text-align: left; font-weight: 500; color: var(--muted); font-size: 11.5px; border-bottom: 1px solid var(--line); padding: 5px 8px; white-space: nowrap; }
+td { padding: 5px 8px; border-bottom: 1px solid var(--line); white-space: nowrap; }
+td.num, th.num { text-align: right; font-family: var(--mono); font-variant-numeric: tabular-nums; }
+#bagRows tr { cursor: pointer; }
+#bagRows tr:hover { background: color-mix(in srgb, var(--box) 7%, transparent); }
+#bagRows tr[aria-selected="true"] { background: color-mix(in srgb, var(--box) 14%, transparent); }
+#bagRows tr:focus-visible { outline: 2px solid var(--box); outline-offset: -2px; }
+.pill { font-family: var(--mono); font-size: 11px; padding: 1px 6px; border-radius: 4px; border: 1px solid var(--line); color: var(--muted); }
+.pill.ok { color: var(--ok); background: var(--okbg); border-color: transparent; }
+.detail { display: grid; grid-template-columns: minmax(0, 1.2fr) minmax(0, 1fr); gap: 16px; align-items: start; }
+@media (max-width: 900px) { .detail { grid-template-columns: minmax(0, 1fr); } }
+.swipe { position: relative; width: 100%; aspect-ratio: 16 / 9; max-width: 100%; border-radius: 4px; overflow: hidden; background: var(--bg); }
+.swipe img { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; }
+#imgIsaac { clip-path: inset(0 0 0 50%); }
+.swipe .bar { position: absolute; top: 0; bottom: 0; width: 2px; background: var(--isaac); left: 50%; pointer-events: none; }
+.swipe .tag { position: absolute; top: 8px; font-family: var(--mono); font-size: 11px; padding: 2px 6px; border-radius: 3px; background: rgba(0,0,0,.55); color: #fff; }
+.swipe .tag.l { left: 8px; } .swipe .tag.r { right: 8px; }
+input[type="range"] { width: 100%; accent-color: var(--isaac); }
+.ctrl { display: flex; flex-wrap: wrap; gap: 14px; align-items: center; font-size: 12px; color: var(--muted); }
+.ctrl label { display: inline-flex; gap: 5px; align-items: center; cursor: pointer; }
+.btn { font: inherit; font-size: 12px; border: 1px solid var(--line); background: transparent; color: var(--ink); border-radius: 5px; padding: 3px 9px; cursor: pointer; }
+.btn:focus-visible, input:focus-visible { outline: 2px solid var(--box); outline-offset: 2px; }
+.bevbox { position: relative; width: 100%; aspect-ratio: 1 / 1; max-width: 100%; touch-action: none; }
+#bev { width: 100%; height: 100%; display: block; cursor: grab; border-radius: 4px; }
+.legend { display: flex; flex-wrap: wrap; gap: 6px 16px; font-size: 12px; color: var(--muted); }
+.sw { display: inline-block; width: 10px; height: 10px; border-radius: 2px; margin-right: 5px; vertical-align: -1px; }
+.note { font-size: 12px; color: var(--muted); margin: 0; max-width: 80ch; }
+.warn { background: var(--warn-bg); color: var(--warn-ink); border: 1px solid var(--warn-line); border-radius: 6px; padding: 10px 14px; font-size: 13px; }
+.bars { display: inline-block; width: 120px; height: 8px; position: relative; vertical-align: middle; }
+.bars span { position: absolute; left: 0; height: 3px; border-radius: 2px; }
+.bars .o { top: 0; background: var(--orig); } .bars .i { bottom: 0; background: var(--isaac); }
+#loading { color: var(--muted); font-size: 13px; }
+</style>
+
+<div class="wrap">
+  <header>
+    <div class="eyebrow">Isaac Sim 4.2 · rosbag2 humble · 2026-10-09 release</div>
+    <h1>캡스톤 장면 Isaac Sim 재현 결과</h1>
+    <p class="sub">원본 bag의 GT와 센서 tf로 장면을 Isaac Sim 4.2에서 다시 만들고, 같은 토픽·타이밍으로 녹화한 결과를 원본과 나란히 비교합니다. 이번 버전은 실사(photoreal) 장면입니다. 소품은 원본과 같은 NVIDIA DigitalTwin 에셋, 사람은 Isaac 캐릭터, 승용차·트럭·굴착기·자전거도 NVIDIA 실제 에셋이고, 서버에 없는 텔레핸들러·시저리프트는 원본 LiDAR 실루엣에 맞춘 3D 모델이며, 격납고·선체·계단탑·바닥 표시와 태양 방향·하늘광은 원본 화면과 LiDAR로 실측해 다시 만들었습니다.</p>
+  </header>
+
+  <div class="stats" id="stats"></div>
+  <div class="warn" id="warn" hidden></div>
+
+  <section class="panel" aria-label="시나리오 목록">
+    <div class="phead"><h2>시나리오</h2><span class="eyebrow">행을 누르면 아래에 상세가 열립니다</span></div>
+    <div class="tablewrap"><table>
+      <thead><tr><th>시나리오</th><th>bag</th><th>단계</th><th class="num">객체</th><th class="num">LiDAR 메시지 (원본 / Isaac)</th><th class="num">메시지당 점</th><th class="num">박스 안 점 (원본 / Isaac)</th><th class="num">Isaac 시간</th><th>형식</th></tr></thead>
+      <tbody id="bagRows"></tbody>
+    </table></div>
+  </section>
+
+  <div id="loading">불러오는 중…</div>
+  <div class="detail" id="detail" hidden>
+    <div style="display:grid;gap:16px;min-width:0">
+      <section class="panel" aria-label="카메라 비교">
+        <div class="phead"><h2>RGB 카메라: 원본 ↔ Isaac</h2><span class="eyebrow" id="camWhen">측정 구간 중간 프레임</span></div>
+        <div class="swipe"><img id="imgOrig" alt="원본 카메라 프레임"><img id="imgIsaac" alt="Isaac Sim 카메라 프레임"><div class="bar" id="bar"></div><span class="tag l">원본</span><span class="tag r">Isaac 4.2</span></div>
+        <input type="range" id="swipe" min="0" max="100" value="50" aria-label="원본과 Isaac 화면 경계 위치">
+      </section>
+      <section class="panel" aria-label="객체별 점 수">
+        <div class="phead"><h2>GT 박스 안 LiDAR 점</h2><span class="eyebrow">한 회전(섹터 3개), 측정 구간 중간</span></div>
+        <div class="tablewrap"><table>
+          <thead><tr><th>객체</th><th>클래스</th><th class="num">x, y (m)</th><th class="num">원본</th><th class="num">Isaac</th><th></th></tr></thead>
+          <tbody id="objRows"></tbody>
+        </table></div>
+        <p class="note">양쪽 모두 실제 형상 메시입니다. 35개 bag 전체 합계는 원본 대비 99%입니다. 자전거는 원본(실물의 약 1.7배)과 달리 실물 크기로 줄여서 원본의 45%만 맞고, 승용차는 실제 SUV 에셋을 줄여 써서 80%입니다.</p>
+      </section>
+    </div>
+    <section class="panel" aria-label="LiDAR 조감도">
+      <div class="phead"><h2>LiDAR 조감도</h2>
+        <div class="ctrl">
+          <label><input type="checkbox" id="showOrig" checked> 원본</label>
+          <label><input type="checkbox" id="showIsaac" checked> Isaac</label>
+          <label><input type="checkbox" id="dimGround" checked> 지면 숨김</label>
+          <button class="btn" id="reset">시점 초기화</button>
+        </div>
+      </div>
+      <div class="bevbox"><canvas id="bev" aria-label="원본과 Isaac LiDAR 점군 조감도"></canvas></div>
+      <div class="legend"><span><span class="sw" style="background:var(--orig)"></span>원본</span><span><span class="sw" style="background:var(--isaac)"></span>Isaac 4.2</span><span><span class="sw" style="border:2px solid var(--box)"></span>GT 박스</span><span>위쪽 +x(크레인 바깥), 왼쪽 +y · 휠 확대, 드래그 이동</span></div>
+    </section>
+  </div>
+</div>
+
+<script>
+const css = n => getComputedStyle(document.documentElement).getPropertyValue(n).trim();
+let INDEX = [], cur = null, view = null;
+const cache = {};
+const bev = document.getElementById("bev"), ctx = bev.getContext("2d");
+
+function decode(b64) {
+  const bin = atob(b64), u8 = new Uint8Array(bin.length);
+  for (let i = 0; i < bin.length; i++) u8[i] = bin.charCodeAt(i);
+  return new Int16Array(u8.buffer);
+}
+const short = b => b.replace(/_run01$/, "");
+const GROUPS = [["cap01a", "S1a", "갤러리 · 차량 8종 + 사람"], ["cap01b", "S1b", "갤러리 · 소품 14종"],
+  ["cap02", "S2", "거리 스윕 · 사람 3명"], ["s10_yaw", "S4", "차량 방향 · 8방향"], ["cap07", "S7", "트럭 횡단 · 이동 객체"]];
+const group = b => GROUPS.find(g => b.startsWith(g[0])) || ["", "기타", ""];
+const fmt = n => n == null ? "–" : n.toLocaleString();
+
+async function init() {
+  try {
+    INDEX = (await (await fetch("report/index.json")).json()).rows;
+    const order = b => GROUPS.findIndex(g => b.startsWith(g[0]));
+    INDEX.sort((a, b) => order(a.bag) - order(b.bag) || a.bag.localeCompare(b.bag));
+  } catch (e) {
+    document.getElementById("loading").textContent = "report/index.json을 불러오지 못했습니다.";
+    return;
+  }
+  const n = INDEX.length, same = INDEX.filter(r => r.width_orig === r.width_isaac).length;
+  const tsec = INDEX.reduce((a, r) => a + (r.isaac_seconds || 0), 0);
+  document.getElementById("stats").innerHTML = [
+    [n, "재현한 bag"],
+    [`${same} / ${n}`, "메시지 형식 일치 (153,600점)"],
+    [INDEX.reduce((a, r) => a + r.n_objects, 0), "배치한 GT 객체"],
+    [(tsec / 60).toFixed(1) + " 분", "Isaac 녹화 시간 합계"],
+  ].map(([v, k]) => `<div class="stat"><span class="v">${v}</span><span class="k">${k}</span></div>`).join("");
+  document.getElementById("bagRows").innerHTML = INDEX.map((r, i) => {
+    const lo = r.topics_orig["/point_cloud_A"], li = r.topics_isaac["/point_cloud_A"];
+    const ok = r.width_orig === r.width_isaac;
+    const g = group(r.bag), first = i === 0 || group(INDEX[i - 1].bag)[1] !== g[1];
+    return `<tr tabindex="0" data-i="${i}"><td>${first ? `<b>${g[1]}</b> <span style="color:var(--muted)">${g[2]}</span>` : ""}</td><td class="mono">${short(r.bag)}${r.dynamic ? ' <span class="pill">이동</span>' : ""}</td><td class="mono">${r.stage}</td><td class="num">${r.n_objects}</td>
+      <td class="num">${lo} / ${li}</td><td class="num">${fmt(r.width_isaac)}</td><td class="num">${fmt(r.in_box_orig)} / ${fmt(r.in_box_isaac)}</td>
+      <td class="num">${r.isaac_seconds != null ? r.isaac_seconds.toFixed(0) + " s" : "–"}</td><td>${ok ? '<span class="pill ok">일치</span>' : '<span class="pill">다름</span>'}</td></tr>`;
+  }).join("");
+  document.querySelectorAll("#bagRows tr").forEach(tr => {
+    tr.onclick = () => select(+tr.dataset.i);
+    tr.onkeydown = e => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); select(+tr.dataset.i); } };
+  });
+  if (n) select(0);
+}
+
+async function select(i) {
+  document.querySelectorAll("#bagRows tr").forEach((t, j) => t.setAttribute("aria-selected", j === i));
+  const r = INDEX[i];
+  document.getElementById("loading").hidden = false;
+  document.getElementById("loading").textContent = short(r.bag) + " 불러오는 중…";
+  if (!cache[r.bag]) {
+    const d = await (await fetch(`report/bags/${r.bag}.json`)).json();
+    d.PO = decode(d.pts_orig); d.PI = decode(d.pts_isaac);
+    cache[r.bag] = d;
+  }
+  cur = cache[r.bag];
+  document.getElementById("loading").hidden = true;
+  document.getElementById("detail").hidden = false;
+  document.getElementById("imgOrig").src = cur.img_orig;
+  document.getElementById("imgIsaac").src = cur.img_isaac;
+  document.getElementById("camWhen").textContent = cur.dynamic && cur.frame_stamp
+    ? `시뮬레이션 시각 ${(cur.frame_stamp / 1e9).toFixed(2)} s (두 bag 공통, 트럭이 정면 근처)` : "측정 구간 중간 프레임";
+  const max = Math.max(1, ...cur.boxes.flatMap(b => [b.n_orig, b.n_isaac]));
+  document.getElementById("objRows").innerHTML = cur.boxes.map(b => `<tr><td class="mono">${b.id}${b.moving ? ' <span class="pill">이동</span>' : ""}</td><td>${b.cls}</td>
+    <td class="num">${b.pos[0].toFixed(1)}, ${b.pos[1].toFixed(1)}</td><td class="num">${fmt(b.n_orig)}</td><td class="num">${fmt(b.n_isaac)}</td>
+    <td><span class="bars"><span class="o" style="width:${b.n_orig / max * 100}%"></span><span class="i" style="width:${b.n_isaac / max * 100}%"></span></span></td></tr>`).join("");
+  view = fit();
+  draw();
+}
+
+function fit() {
+  const xs = cur.boxes.flatMap(b => b.corners.map(c => c[0])), ys = cur.boxes.flatMap(b => b.corners.map(c => c[1]));
+  const xmax = Math.max(...xs) + 6, xmin = -4, ymax = Math.max(...ys.map(Math.abs)) + 4;
+  return { cx: (xmin + xmax) / 2, cy: 0, span: Math.max(xmax - xmin, 2 * ymax) };
+}
+function size() {
+  const r = bev.getBoundingClientRect(), d = devicePixelRatio || 1;
+  if (bev.width !== Math.round(r.width * d)) { bev.width = Math.round(r.width * d); bev.height = Math.round(r.height * d); }
+  return { W: r.width, H: r.height, d };
+}
+function draw() {
+  if (!cur) return;
+  const { W, H, d } = size(), k = W / view.span;
+  ctx.setTransform(d, 0, 0, d, 0, 0);
+  ctx.fillStyle = css("--panel"); ctx.fillRect(0, 0, W, H);
+  const sx = y => W / 2 - (y - view.cy) * k, sy = x => H / 2 - (x - view.cx) * k;
+  const step = view.span > 60 ? 10 : 5;
+  ctx.strokeStyle = css("--line"); ctx.lineWidth = 1; ctx.fillStyle = css("--faint"); ctx.font = `11px ${css("--mono")}`;
+  for (let x = Math.ceil((view.cx - view.span / 2) / step) * step; x <= view.cx + view.span / 2; x += step) {
+    ctx.beginPath(); ctx.moveTo(0, sy(x)); ctx.lineTo(W, sy(x)); ctx.stroke(); ctx.textAlign = "left"; ctx.fillText(`x ${x}`, 4, sy(x) - 3);
+  }
+  for (let y = Math.ceil((view.cy - view.span / 2) / step) * step; y <= view.cy + view.span / 2; y += step) {
+    ctx.beginPath(); ctx.moveTo(sx(y), 0); ctx.lineTo(sx(y), H); ctx.stroke(); ctx.textAlign = "center"; ctx.fillText(`y ${y}`, sx(y), H - 4);
+  }
+  const dim = document.getElementById("dimGround").checked, r = Math.max(1, Math.min(2.2, k * 0.06));
+  const layer = (P, col) => {
+    const p = new Path2D();
+    for (let i = 0; i < P.length; i += 3) {
+      if (dim && P[i + 2] < 15) continue;
+      const X = sx(P[i + 1] / 100), Y = sy(P[i] / 100);
+      if (X < -2 || Y < -2 || X > W + 2 || Y > H + 2) continue;
+      p.rect(X, Y, r, r);
+    }
+    ctx.fillStyle = col; ctx.fill(p);
+  };
+  if (document.getElementById("showOrig").checked) layer(cur.PO, css("--orig"));
+  if (document.getElementById("showIsaac").checked) layer(cur.PI, css("--isaac"));
+  ctx.strokeStyle = css("--box"); ctx.lineWidth = 1.5;
+  cur.boxes.forEach(b => {
+    ctx.beginPath(); b.corners.slice(0, 4).forEach((c, i) => i ? ctx.lineTo(sx(c[1]), sy(c[0])) : ctx.moveTo(sx(c[1]), sy(c[0]))); ctx.closePath(); ctx.stroke();
+  });
+  ctx.strokeStyle = css("--ink"); ctx.fillStyle = css("--panel"); ctx.lineWidth = 2;
+  ctx.beginPath(); ctx.arc(sx(0), sy(-2), 5, 0, Math.PI * 2); ctx.fill(); ctx.stroke();
+}
+
+const sw = document.getElementById("swipe");
+sw.oninput = () => { document.getElementById("imgIsaac").style.clipPath = `inset(0 0 0 ${sw.value}%)`; document.getElementById("bar").style.left = sw.value + "%"; };
+["showOrig", "showIsaac", "dimGround"].forEach(id => document.getElementById(id).onchange = draw);
+document.getElementById("reset").onclick = () => { if (cur) { view = fit(); draw(); } };
+let drag = null;
+bev.addEventListener("pointerdown", e => { if (!view) return; drag = { x: e.clientX, y: e.clientY, cx: view.cx, cy: view.cy }; bev.setPointerCapture(e.pointerId); });
+bev.addEventListener("pointerup", () => drag = null);
+bev.addEventListener("pointermove", e => { if (!drag) return; const k = bev.getBoundingClientRect().width / view.span; view.cx = drag.cx + (e.clientY - drag.y) / k; view.cy = drag.cy + (e.clientX - drag.x) / k; draw(); });
+bev.addEventListener("wheel", e => {
+  if (!view) return; e.preventDefault();
+  const rc = bev.getBoundingClientRect(), k = rc.width / view.span, px = e.clientX - rc.left, py = e.clientY - rc.top;
+  const wx = view.cx - (py - rc.height / 2) / k, wy = view.cy - (px - rc.width / 2) / k;
+  view.span = Math.min(200, Math.max(4, view.span * Math.exp(e.deltaY * 0.0012)));
+  const k2 = rc.width / view.span; view.cx = wx + (py - rc.height / 2) / k2; view.cy = wy + (px - rc.width / 2) / k2; draw();
+}, { passive: false });
+new ResizeObserver(draw).observe(document.querySelector(".bevbox"));
+matchMedia("(prefers-color-scheme: dark)").addEventListener("change", draw);
+new MutationObserver(draw).observe(document.documentElement, { attributes: true, attributeFilter: ["data-theme"] });
+init();
+</script>
