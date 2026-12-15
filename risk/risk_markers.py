@@ -7,6 +7,10 @@ with DELETEALL, so markers of objects that are gone disappear.
     risk_boundary  crane face plane as a line on the ground, colored by the
                    system level (from crane_boundary_model.boundary, the
                    plane has no width limit: drawn +-half_width_m)
+    risk_zone      (with zones=(d_warn_m, d_caution_m)) the warning and
+                   caution distance bands in front of the face as flat
+                   rectangles on the ground, red and yellow; the band of the
+                   current system level is drawn stronger
     risk_level     system level text above the face point
     risk_object    disc + label for every CAUTION / WARNING object and every
                    predicted track used for holding (fainter)
@@ -56,7 +60,8 @@ def _label(obj, with_level=True):
 
 
 def state_markers(state, boundary=None, frame_id="world",
-                  half_width_m=30.0, text_height_m=10.0):
+                  half_width_m=30.0, text_height_m=10.0, zones=None,
+                  short_labels=False):
     """MarkerArray of one state. boundary: crane_boundary_model.boundary."""
     header = _header(state.get("stamp_ns"), frame_id)
     level = state.get("level", "FAULT")
@@ -77,6 +82,24 @@ def state_markers(state, boundary=None, frame_id="world",
                              y=py + s * half_width_m * ty, z=0.1)
                        for s in (-1.0, 1.0)]
         markers.append(line)
+        if zones is not None:
+            d_warn, d_caution = zones
+            yaw = math.atan2(ny, nx)
+            for k, (d0, d1, zl) in enumerate(((0.0, d_warn, "WARNING"),
+                                              (d_warn, d_caution, "CAUTION"))):
+                zone = Marker(header=header, ns="risk_zone", id=k,
+                              type=Marker.CUBE, action=Marker.ADD)
+                mid = (d0 + d1) / 2.0
+                zone.pose.position.x = px + nx * mid
+                zone.pose.position.y = py + ny * mid
+                zone.pose.position.z = 0.03
+                zone.pose.orientation.z = math.sin(yaw / 2.0)
+                zone.pose.orientation.w = math.cos(yaw / 2.0)
+                zone.scale.x = d1 - d0
+                zone.scale.y = 2.0 * half_width_m
+                zone.scale.z = 0.04
+                zone.color = _color(zl, 0.55 if level == zl else 0.18)
+                markers.append(zone)
 
     if face is not None:
         text = Marker(header=header, ns="risk_level", id=0,
@@ -122,6 +145,15 @@ def state_markers(state, boundary=None, frame_id="world",
         label.scale.z = 0.8
         label.color = _color(obj.get("level") or level)
         label.text = _label(obj)
+        if short_labels:   # class in English (else "object") + distance
+            name = ((obj.get("fusion") or {}).get("class") or "object")
+            name = "object" if name == "unknown" else name
+            d = obj.get("distance_m")
+            label.text = name + (f" {d:.1f}m" if d is not None else "")
+            label.scale.z = 0.6
+            label.pose.position.z = float(center[2]) + 2.0
+            if obj.get("predicted"):
+                label.color.a = 0.0
         markers += [disc, label]
         k += 1
     return MarkerArray(markers=markers)

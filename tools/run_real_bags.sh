@@ -34,6 +34,10 @@ export ROS_DOMAIN_ID="${ROS_DOMAIN_ID:-11}"
 # and risk node never read images (with camera_trigger false they only feed
 # /lidar/merge_sync). For camera / fusion work set REAL_TOPICS to include
 # /camera/camera/color/image_raw.
+# -d 2: the player sleeps 2 s after creating its publishers (Humble
+# rosbag2 player.cpp), so the nodes are matched before the first scan; once
+# in ~17 demo-window runs the first 1.5 s of scans were lost without it
+# (rare DDS discovery delay, 2026-12-06; see demo/start_check.py).
 topics=${REAL_TOPICS:-"/livox/points /tf_static"}
 remaps="/livox/points:=/point_cloud_A /camera/camera/color/image_raw:=/rgb"
 # world -> camera_link from the README ground plane (derivation in the YAML).
@@ -59,7 +63,7 @@ for bag in "${bags[@]}"; do
         params_file:="$repo/config/system/real_20261119.yaml" \
         bag_path:="$bag/bag" exit_on_bag_end:=true \
         bag_topics:="$topics" bag_remaps:="$remaps" static_tf:="$static_tf" \
-        bag_play_args:="--wait-for-all-acked 2000" bag_delay_s:=8.0 \
+        bag_play_args:="--wait-for-all-acked 2000 -d 2" bag_delay_s:=8.0 \
         monitor_out:="$out/$name.monitor.json" "${extra[@]}" \
         > "$out/$name.launch.log" 2>&1 || echo "launch exit $?"
     sleep 1

@@ -1,0 +1,166 @@
+# Demo RViz view (demo/crane_demo.py): 3D LiDAR view that follows the crane,
+# risk markers and the camera overlay with the risk band.
+# Based on ~/capstone_rt/fusion_clips/fusion_3d_image.rviz (11/10 recording).
+#   - Grid and view follow the LiDAR frame OS1_A (on the crane; the same
+#     mount in the 1st and 2nd datasets: 2 m behind the face, yaw 180), so
+#     the view moves with the crane (2nd dataset S10).
+#   - /risk/markers: crane front line, level text, CAUTION/WARNING objects.
+#   - "카메라 영상 + 위험 단계": /fusion/overlay (fusion_overlay_node with
+#     the risk band).
+#   - The background cloud /lidar/points_preprocessed (~47k points per frame
+#     at 15 Hz) is off: it cost rviz2 about 0.6 core (truck crossing, test
+#     screen, 2026-12-07: rviz2 169 % -> 112 %, whole CPU 33 -> 26 %);
+#     objects, their points and the crane front line stay. The window turns
+#     it back on for the real recording (LiDAR only, no camera load).
+# demo/crane_demo.py writes a copy per run with the window layout for the
+# screen (and, for the real recording, frame world and no image).
+# Also usable directly: ros2 launch ... rviz:=true
+#   rviz_config:=config/rviz/crane_demo.rviz
+Panels:
+  - Class: rviz_common/Displays
+    Help Height: 0
+    Name: Displays
+    Property Tree Widget:
+      Expanded: ~
+      Splitter Ratio: 0.6
+    Tree Height: 600
+Visualization Manager:
+  Class: ""
+  Displays:
+    - Alpha: 0.4
+      Cell Size: 10
+      Class: rviz_default_plugins/Grid
+      Color: 110; 110; 110
+      Enabled: true
+      Line Style:
+        Line Width: 0.03
+        Value: Lines
+      Name: Grid (follows crane, 10 m)
+      Normal Cell Count: 0
+      Offset:
+        X: -20
+        Y: 0
+        Z: -5.67
+      Plane: XY
+      Plane Cell Count: 10
+      Reference Frame: OS1_A
+      Value: true
+    - Alpha: 0.35
+      Autocompute Intensity Bounds: true
+      Class: rviz_default_plugins/PointCloud2
+      Color: 150; 150; 150
+      Color Transformer: FlatColor
+      Decay Time: 0
+      Enabled: false
+      Name: Preprocessed (/lidar/points_preprocessed)
+      Position Transformer: XYZ
+      Selectable: false
+      Size (Pixels): 2
+      Size (m): 0.01
+      Style: Points
+      Topic:
+        Depth: 5
+        Durability Policy: Volatile
+        History Policy: Keep Last
+        Reliability Policy: Reliable
+        Value: /lidar/points_preprocessed
+      Use Fixed Frame: true
+      Value: false
+    - Alpha: 1
+      Autocompute Intensity Bounds: true
+      Channel Name: object_id
+      Class: rviz_default_plugins/PointCloud2
+      Color Transformer: Intensity
+      Decay Time: 0
+      Enabled: true
+      Invert Rainbow: false
+      Name: Object points (/lidar/objects/points)
+      Position Transformer: XYZ
+      Selectable: false
+      Size (Pixels): 4
+      Size (m): 0.01
+      Style: Points
+      Topic:
+        Depth: 5
+        Durability Policy: Volatile
+        History Policy: Keep Last
+        Reliability Policy: Reliable
+        Value: /lidar/objects/points
+      Use Fixed Frame: true
+      Use rainbow: true
+      Value: true
+    - Class: rviz_default_plugins/MarkerArray
+      Enabled: true
+      Name: Fusion objects (/fusion/markers)
+      Topic:
+        Depth: 10
+        Durability Policy: Volatile
+        History Policy: Keep Last
+        Reliability Policy: Reliable
+        Value: /fusion/markers
+      Value: true
+    - Class: rviz_default_plugins/MarkerArray
+      Enabled: true
+      Name: Risk (/risk/markers)
+      Topic:
+        Depth: 10
+        Durability Policy: Volatile
+        History Policy: Keep Last
+        Reliability Policy: Reliable
+        Value: /risk/markers
+      Value: true
+    - Class: rviz_default_plugins/Image
+      Enabled: true
+      Max Value: 1
+      Median window: 5
+      Min Value: 0
+      Name: 카메라 영상 + 위험 단계
+      Normalize Range: true
+      Topic:
+        Depth: 5
+        Durability Policy: Volatile
+        History Policy: Keep Last
+        Reliability Policy: Reliable
+        Value: /fusion/overlay
+      Value: true
+  Enabled: true
+  Global Options:
+    Background Color: 25; 25; 30
+    Fixed Frame: world
+    Frame Rate: 15
+  Name: root
+  Tools:
+    - Class: rviz_default_plugins/MoveCamera
+  Transformation:
+    Current:
+      Class: rviz_default_plugins/TF
+  Value: true
+  Views:
+    Current:
+      Class: rviz_default_plugins/Orbit
+      Distance: 58.0
+      Focal Point:
+        X: 20.0
+        Y: 0.0
+        Z: -5.67
+      Focal Shape Fixed Size: true
+      Focal Shape Size: 0.05
+      Invert Z Axis: false
+      Name: Current View
+      Near Clip Distance: 0.01
+      Pitch: 0.62
+      Target Frame: OS1_A
+      Value: Orbit (rviz)
+      Yaw: 2.55
+    Saved: ~
+Window Geometry:
+  # Replaced at run time by demo/crane_demo.py (screen size, dock layout).
+  # Opened directly: overlay docked on the left, Displays panel visible.
+  Displays:
+    collapsed: false
+  Height: 1080
+  Hide Left Dock: false
+  Hide Right Dock: true
+  Width: 1920
+  X: 0
+  Y: 0
