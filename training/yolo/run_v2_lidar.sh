@@ -4,6 +4,7 @@ HERE_DIR="$(cd "$(dirname "$0")" && pwd)"
 REPO_DIR="${REPO_DIR:-$(cd "$HERE_DIR/../.." && pwd)}"
 CAPSTONE_YOLO="${CAPSTONE_YOLO:-$REPO_DIR/training/yolo}"
 CAPSTONE_LIDAR="${CAPSTONE_LIDAR:-$REPO_DIR/training/lidar}"
+mkdir -p "$CAPSTONE_LIDAR/logs"  # git-ignored there, so a fresh clone does not have it
 # LiDAR v2 trainings (fused-object frames excluded), then V2_TRAIN_END releases run_v2_yolo.sh.
 cd "$CAPSTONE_LIDAR"
 log() { echo "$1 $(date +%T)" >> $CAPSTONE_YOLO/v2_pipeline.log; }

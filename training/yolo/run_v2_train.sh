@@ -4,6 +4,7 @@ HERE_DIR="$(cd "$(dirname "$0")" && pwd)"
 REPO_DIR="${REPO_DIR:-$(cd "$HERE_DIR/../.." && pwd)}"
 CAPSTONE_YOLO="${CAPSTONE_YOLO:-$REPO_DIR/training/yolo}"
 CAPSTONE_LIDAR="${CAPSTONE_LIDAR:-$REPO_DIR/training/lidar}"
+mkdir -p "$CAPSTONE_LIDAR/logs"  # git-ignored there, so a fresh clone does not have it
 # After run_v2_gen.sh: LiDAR prep of synth2*, YOLO v2 training, then both LiDAR v2 trainings. Early stopping on real tune only.
 cd "$CAPSTONE_YOLO"
 export PYTHONUTF8=1
