@@ -1,0 +1,26 @@
+# YOLO 학습 폴더: 코드만 저장소에 둡니다. 데이터, 학습 결과, 가중치, 로그는 제외합니다.
+venv/
+dataset/*
+!dataset/b2_drop_shared.json
+!dataset/yard_props.json
+!dataset/exclude_v2.txt
+runs/
+results/*
+!results/*.md
+!results/verify_v3/
+results/verify_v3/*
+!results/verify_v3/*.py
+release_model/
+release_v2/
+release_v2_1/
+release_v2e_published_*/
+release_v3/
+ref_lidar/*
+!ref_lidar/tools/
+*.pt
+*.log
+*.jpg
+*.png
+*.npy
+*.stackdump
+pdf*.txt
