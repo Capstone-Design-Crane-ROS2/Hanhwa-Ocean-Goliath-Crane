@@ -1,0 +1,455 @@
+{
+ "P01": {
+  "base": "male_adult_construction_03",
+  "colors": {
+   "upper": [
+    80,
+    74,
+    70
+   ],
+   "coat": [
+    80,
+    74,
+    70
+   ],
+   "lower": [
+    41,
+    52,
+    55
+   ],
+   "shoes": [
+    215,
+    215,
+    212
+   ]
+  },
+  "height_m": 1.7,
+  "hair_rgb": [
+   20,
+   18,
+   18
+  ],
+  "girth": 1.07,
+  "puffer": 0.02,
+  "stand_pose": "pockets"
+ },
+ "P02": {
+  "base": "male_adult_construction_03",
+  "colors": {
+   "upper": [
+    51,
+    64,
+    66
+   ],
+   "coat": [
+    51,
+    64,
+    66
+   ],
+   "lower": [
+    57,
+    66,
+    70
+   ],
+   "shoes": [
+    141,
+    146,
+    148
+   ]
+  },
+  "height_m": 1.72,
+  "hair_rgb": [
+   20,
+   18,
+   18
+  ],
+  "girth": 1.07,
+  "puffer": 0.025,
+  "stand_pose": "pockets"
+ },
+ "P03": {
+  "base": "M_Medical_01",
+  "colors": {
+   "upper": [
+    38,
+    53,
+    52
+   ],
+   "coat": [
+    38,
+    53,
+    52
+   ],
+   "lower": [
+    34,
+    43,
+    48
+   ],
+   "shoes": [
+    215,
+    215,
+    212
+   ]
+  },
+  "height_m": 1.72,
+  "hair_rgb": [
+   20,
+   18,
+   18
+  ],
+  "girth": 1.07,
+  "puffer": 0.012,
+  "stand_pose": "pockets"
+ },
+ "P04": {
+  "base": "F_Business_02",
+  "colors": {
+   "upper": [
+    75,
+    84,
+    87
+   ],
+   "coat": [
+    75,
+    84,
+    87
+   ],
+   "lower": [
+    160,
+    163,
+    159
+   ],
+   "shoes": [
+    40,
+    40,
+    42
+   ]
+  },
+  "height_m": 1.64,
+  "hair_rgb": [
+   8,
+   8,
+   8
+  ],
+  "girth": 1.07,
+  "sleeves": true,
+  "puffer": 0.012,
+  "wide_lower": 0.035,
+  "hair_style": "long",
+  "stand_pose": "phone"
+ },
+ "P05": {
+  "base": "F_Medical_01",
+  "colors": {
+   "upper": [
+    17,
+    29,
+    34
+   ],
+   "coat": [
+    17,
+    29,
+    34
+   ],
+   "lower": [
+    168,
+    183,
+    189
+   ],
+   "shoes": [
+    200,
+    205,
+    205
+   ]
+  },
+  "height_m": 1.66,
+  "hair_rgb": [
+   8,
+   8,
+   8
+  ],
+  "girth": 1.07,
+  "sleeves": true,
+  "puffer": 0.035,
+  "hood": false,
+  "wide_lower": 0.03,
+  "hair_style": "long"
+ },
+ "P06": {
+  "base": "male_adult_construction_03",
+  "colors": {
+   "upper": [
+    17,
+    32,
+    36
+   ],
+   "coat": [
+    17,
+    32,
+    36
+   ],
+   "lower": [
+    122,
+    138,
+    144
+   ],
+   "shoes": [
+    123,
+    143,
+    148
+   ]
+  },
+  "height_m": 1.56,
+  "hair_rgb": [
+   20,
+   18,
+   18
+  ],
+  "girth": 1.07,
+  "puffer": 0.012,
+  "stand_pose": "pockets"
+ },
+ "P07": {
+  "base": "male_adult_construction_03",
+  "colors": {
+   "upper": [
+    23,
+    38,
+    41
+   ],
+   "coat": [
+    23,
+    38,
+    41
+   ],
+   "lower": [
+    25,
+    28,
+    27
+   ],
+   "shoes": [
+    69,
+    73,
+    80
+   ]
+  },
+  "height_m": 1.66,
+  "hair_rgb": [
+   20,
+   18,
+   18
+  ],
+  "girth": 1.07,
+  "puffer": 0.035,
+  "stand_pose": "pockets"
+ },
+ "P08": {
+  "base": "male_adult_construction_03",
+  "colors": {
+   "upper": [
+    23,
+    35,
+    39
+   ],
+   "coat": [
+    23,
+    35,
+    39
+   ],
+   "lower": [
+    29,
+    39,
+    41
+   ],
+   "shoes": [
+    63,
+    71,
+    75
+   ]
+  },
+  "height_m": 1.61,
+  "hair_rgb": [
+   20,
+   18,
+   18
+  ],
+  "show_hat": false,
+  "girth": 1.07,
+  "puffer": 0.03,
+  "stand_pose": "pockets"
+ },
+ "P09": {
+  "base": "male_adult_construction_03",
+  "colors": {
+   "upper": [
+    47,
+    59,
+    57
+   ],
+   "coat": [
+    47,
+    59,
+    57
+   ],
+   "lower": [
+    69,
+    82,
+    86
+   ],
+   "shoes": [
+    96,
+    96,
+    96
+   ]
+  },
+  "height_m": 1.78,
+  "hair_rgb": [
+   20,
+   18,
+   18
+  ],
+  "girth": 1.07,
+  "puffer": 0.03,
+  "hood": true,
+  "stand_pose": "pockets"
+ },
+ "P10": {
+  "base": "F_Medical_01",
+  "colors": {
+   "upper": [
+    12,
+    24,
+    27
+   ],
+   "coat": [
+    12,
+    24,
+    27
+   ],
+   "lower": [
+    10,
+    10,
+    10
+   ],
+   "shoes": [
+    119,
+    119,
+    119
+   ]
+  },
+  "height_m": 1.46,
+  "hair_rgb": [
+   8,
+   8,
+   8
+  ],
+  "girth": 1.07,
+  "sleeves": true,
+  "puffer": 0.035,
+  "coat_to": "knee",
+  "hair_style": "long",
+  "hood": false
+ },
+ "P11": {
+  "base": "male_adult_construction_03",
+  "colors": {
+   "upper": [
+    91,
+    115,
+    128
+   ],
+   "coat": [
+    91,
+    115,
+    128
+   ],
+   "lower": [
+    24,
+    33,
+    42
+   ],
+   "shoes": [
+    215,
+    215,
+    212
+   ]
+  },
+  "height_m": 1.69,
+  "hair_rgb": [
+   20,
+   18,
+   18
+  ],
+  "girth": 1.07,
+  "puffer": 0.035,
+  "stand_pose": "pockets"
+ },
+ "P12": {
+  "base": "male_adult_construction_03",
+  "colors": {
+   "upper": [
+    182,
+    195,
+    190
+   ],
+   "coat": [
+    182,
+    195,
+    190
+   ],
+   "lower": [
+    134,
+    137,
+    130
+   ],
+   "shoes": [
+    121,
+    123,
+    123
+   ]
+  },
+  "height_m": 1.73,
+  "hair_rgb": [
+   20,
+   18,
+   18
+  ],
+  "girth": 1.07,
+  "puffer": 0.015,
+  "wide_lower": 0.02
+ },
+ "P13": {
+  "base": "male_adult_construction_03",
+  "colors": {
+   "upper": [
+    137,
+    126,
+    106
+   ],
+   "coat": [
+    137,
+    126,
+    106
+   ],
+   "lower": [
+    84,
+    93,
+    91
+   ],
+   "shoes": [
+    171,
+    181,
+    177
+   ]
+  },
+  "height_m": 1.6,
+  "hair_rgb": [
+   20,
+   18,
+   18
+  ],
+  "girth": 1.07,
+  "puffer": 0.012,
+  "stand_pose": "pockets"
+ }
+}
