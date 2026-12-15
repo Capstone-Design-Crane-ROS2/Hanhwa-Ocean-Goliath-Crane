@@ -1,5 +1,5 @@
 """Train model B (det_lib.Det). Data = YOLO recipe: original train frames x8 + Isaac synth + Isaac varied.
-Early stopping on the original tune frames only (mean centre-distance AP at 1 m); holdout evaluated once by eval_det.py."""
+Early stopping on the original tune frames only (mean centre-distance AP at 1 m); holdout evaluated once by eval_all.py."""
 import json
 import os
 import time

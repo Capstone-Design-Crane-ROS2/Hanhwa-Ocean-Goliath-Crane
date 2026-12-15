@@ -1,6 +1,6 @@
 """Build the release files from runs/*/best.pt, check they hold no local path or secret, and check that
 release/lidar_models.py gives the same output as the training code on every original holdout frame (CPU).
-Run: PYTHONPATH=pylibs ../capstone_yolo/venv/Scripts/python.exe tools/make_release.py"""
+Run: PYTHONPATH=pylibs ../yolo/venv/Scripts/python.exe tools/make_release.py"""
 import hashlib
 import os
 import sys

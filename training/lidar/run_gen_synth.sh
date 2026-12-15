@@ -6,6 +6,7 @@ CAPSTONE_LIDAR="${CAPSTONE_LIDAR:-$REPO_DIR/training/lidar}"
 # Same chunks and seeds as the YOLO synth run (seed s -> start 1500*(s-1)), LiDAR on. Stops before a chunk that would
 # run past DEADLINE (HH:MM local) so the video render keeps the GPU; rerun to continue, finished chunks are skipped.
 cd "$CAPSTONE_LIDAR"
+mkdir -p logs  # logs/ is git-ignored, so a fresh clone does not have it
 export OMNI_KIT_ACCEPT_EULA=YES PYTHONUTF8=1
 PY=~/anaconda3/envs/env_isaacsim42/python.exe
 DEADLINE=${DEADLINE:-}

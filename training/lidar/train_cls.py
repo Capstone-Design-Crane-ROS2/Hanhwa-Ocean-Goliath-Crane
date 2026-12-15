@@ -1,6 +1,6 @@
 """Model A: classify every cluster the team pipeline produces as one of the 22 classes or background (PointNet).
 Data = the YOLO recipe: original train frames x8 + Isaac synth + Isaac varied. Early stopping on original tune frames
-only; the original holdout is evaluated once at the end (eval_cls.py). Augmentation: random yaw about the cluster centre,
+only; the original holdout is evaluated once at the end (eval_all.py). Augmentation: random yaw about the cluster centre,
 scale 0.95-1.05, jitter, point dropout (the LiDAR counterpart of YOLO's flips, scale and colour jitter)."""
 import json
 import os

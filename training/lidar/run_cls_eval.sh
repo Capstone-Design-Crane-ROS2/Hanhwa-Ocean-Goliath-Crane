@@ -6,6 +6,7 @@ CAPSTONE_YOLO="${CAPSTONE_YOLO:-$REPO_DIR/training/yolo}"
 CAPSTONE_LIDAR="${CAPSTONE_LIDAR:-$REPO_DIR/training/lidar}"
 # Classifier again after the dropout fix (first run crashed at epoch 18), then the evaluation.
 cd "$CAPSTONE_LIDAR"
+mkdir -p logs  # logs/ is git-ignored, so a fresh clone does not have it
 export PYTHONUTF8=1 PYTHONPATH=pylibs
 PY="$CAPSTONE_YOLO/venv/Scripts/python.exe"
 log() { echo "$1 $(date +%T)" >> logs/pipeline.log; }

@@ -7,6 +7,7 @@ CAPSTONE_LIDAR="${CAPSTONE_LIDAR:-$REPO_DIR/training/lidar}"
 # Run once the video render has released the GPU: remaining Isaac LiDAR, preprocessing, both trainings, evaluation.
 # PYTHONPATH=pylibs only for the training venv: Isaac must not see that scipy (it breaks omni.isaac.core).
 cd "$CAPSTONE_LIDAR"
+mkdir -p logs  # logs/ is git-ignored, so a fresh clone does not have it
 export OMNI_KIT_ACCEPT_EULA=YES PYTHONUTF8=1
 unset PYTHONPATH
 ISAAC=~/anaconda3/envs/env_isaacsim42/python.exe

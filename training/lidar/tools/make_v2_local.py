@@ -1,6 +1,6 @@
 """v2 LiDAR models (runs/cls_v2, runs/det_v2) -> release-format files in release/v2_local/ for local use only
 (b2/big_vehicles.py, b2/perception.py). Nothing is uploaded. Checks the release loader reproduces the training model.
-Run: PYTHONPATH=pylibs ../capstone_yolo/venv/Scripts/python.exe tools/make_v2_local.py"""
+Run: PYTHONPATH=pylibs ../yolo/venv/Scripts/python.exe tools/make_v2_local.py"""
 import os
 import sys
 from pathlib import Path
