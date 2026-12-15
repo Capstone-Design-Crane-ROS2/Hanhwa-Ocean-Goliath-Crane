@@ -178,7 +178,7 @@ python3 -m unittest discover -s tests -v
 | `lidar_merge_360.py` | `/point_cloud_A`, `/rgb` | `/point_cloud_360`, `/lidar/merge_sync` |
 | `lidar_roi_node.py` | `/point_cloud_360` | `/lidar/points_roi` |
 | `lidar_voxel_node.py` | `/lidar/points_roi` | `/lidar/points_voxel` |
-| `lidar_ground_node.py` | `/lidar/points_voxel` | `/lidar/points_preprocessed`(launch에서 바꿈, 코드 기본 `/lidar/points_nonground`), `/lidar/points_ground` |
+| `lidar_ground_node.py` | `/lidar/points_voxel` | `/lidar/points_preprocessed`(launch에서 바꿈, 코드 기본 `/lidar/points_nonground`), `/lidar/points_ground`(`publish_ground:=true`일 때만) |
 | `lidar_object_node.py` | `/lidar/points_preprocessed` | `/lidar/objects`, `/lidar/objects/markers`, `/lidar/objects/points` |
 | `risk_node.py` | `/lidar/objects`, `/fusion/objects`(이름만) | `/risk/state`, `/risk/level`(0 정상 · 1 주의 · 2 경고 · 3 점검 필요), `/risk/markers` |
 
@@ -260,12 +260,12 @@ python3 -m unittest discover -s tests -v
 
 가중치는 저장소가 아니라 이 저장소의 [GitHub 릴리스](https://github.com/Capstone-Design-Crane-ROS2/Hanhwa-Ocean-Goliath-Crane/releases)로 배포합니다(2026-12-15 API 확인).
 
-| 태그 | 공개일 | 들어 있는 파일 |
+| 태그 | 공개일(한국 시간) | 들어 있는 파일 |
 |---|---|---|
-| [`model-v3-20261129`](https://github.com/Capstone-Design-Crane-ROS2/Hanhwa-Ocean-Goliath-Crane/releases/tag/model-v3-20261129) (Latest) | 2026-11-28 | `yolo26s_capstone_v3_20261129.pt`, `yolo26s_capstone_v3_20261129_openvino960.zip`, `lidar_cluster_cls_v2.1_20261126.pt`, `lidar_det_v2.1_20261126.pt`, `lidar_models.py` |
+| [`model-v3-20261129`](https://github.com/Capstone-Design-Crane-ROS2/Hanhwa-Ocean-Goliath-Crane/releases/tag/model-v3-20261129) (Latest) | 2026-11-29 | `yolo26s_capstone_v3_20261129.pt`, `yolo26s_capstone_v3_20261129_openvino960.zip`, `lidar_cluster_cls_v2.1_20261126.pt`, `lidar_det_v2.1_20261126.pt`, `lidar_models.py` |
 | [`model-v2.1-20261126`](https://github.com/Capstone-Design-Crane-ROS2/Hanhwa-Ocean-Goliath-Crane/releases/tag/model-v2.1-20261126) | 2026-11-26 | `yolo26s_capstone_v2.1_20261126.pt`, `yolo26s_capstone_v2.1_20261126_openvino960.zip`, LiDAR v2.1 모델 A/B, `lidar_models.py` |
 | [`model-v2-20261126`](https://github.com/Capstone-Design-Crane-ROS2/Hanhwa-Ocean-Goliath-Crane/releases/tag/model-v2-20261126) | 2026-11-26 | v2 YOLO·LiDAR 모델(v2.1로 대체됨) |
-| [`model-lidar-20261108`](https://github.com/Capstone-Design-Crane-ROS2/Hanhwa-Ocean-Goliath-Crane/releases/tag/model-lidar-20261108) | 2026-11-07 | `lidar_cluster_cls_20261108.pt`(A), `lidar_det_20261108.pt`(B), `lidar_models.py` |
+| [`model-lidar-20261108`](https://github.com/Capstone-Design-Crane-ROS2/Hanhwa-Ocean-Goliath-Crane/releases/tag/model-lidar-20261108) | 2026-11-08 | `lidar_cluster_cls_20261108.pt`(A), `lidar_det_20261108.pt`(B), `lidar_models.py` |
 | [`model-yolo26s-varied-20261104`](https://github.com/Capstone-Design-Crane-ROS2/Hanhwa-Ocean-Goliath-Crane/releases/tag/model-yolo26s-varied-20261104) | 2026-11-04 | `yolo26s_capstone_varied_20261104.pt`, `rt_yolo_lidar_fast.py` |
 | [`model-yolo26s-20261104`](https://github.com/Capstone-Design-Crane-ROS2/Hanhwa-Ocean-Goliath-Crane/releases/tag/model-yolo26s-20261104) | 2026-11-04 | `yolo26s_capstone_20261104.pt`, `rt_yolo_lidar.py`, `rt_yolo_lidar_fast.py` |
 
